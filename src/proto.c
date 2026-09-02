@@ -524,7 +524,7 @@ static bool login_md5_psw(PgSocket *server, const uint8_t *salt)
 		break;
 	default:
 		slog_error(server, "cannot do MD5 authentication: wrong password type");
-		kill_pool_logins(server->pool, NULL, "server login failed: wrong password type");
+		server_login_rejected(server, NULL, "server login failed: wrong password type");
 		return false;
 	}
 
@@ -547,13 +547,13 @@ static bool login_scram_sha_256(PgSocket *server)
 	case PASSWORD_TYPE_SCRAM_SHA_256:
 		if (!credentials->scram_passthrough_valid) {
 			slog_error(server, "cannot do SCRAM authentication: password is SCRAM secret but client authentication did not provide SCRAM keys");
-			kill_pool_logins(server->pool, NULL, "server login failed: wrong password type");
+			server_login_rejected(server, NULL, "server login failed: wrong password type");
 			return false;
 		}
 		break;
 	default:
 		slog_error(server, "cannot do SCRAM authentication: wrong password type");
-		kill_pool_logins(server->pool, NULL, "server login failed: wrong password type");
+		server_login_rejected(server, NULL, "server login failed: wrong password type");
 		return false;
 	}
 
@@ -646,13 +646,13 @@ static bool login_scram_sha_256_final(PgSocket *server, unsigned datalen, const 
 		goto failed;
 
 	if (!verify_server_signature(server, credentials, ServerSignature, &match)) {
-		kill_pool_logins(server->pool, NULL, "server login failed: failed to verify server signature");
+		server_login_rejected(server, NULL, "server login failed: failed to verify server signature");
 		goto failed;
 	}
 
 	if (!match) {
 		slog_error(server, "invalid server signature");
-		kill_pool_logins(server->pool, NULL, "server login failed: invalid server signature");
+		server_login_rejected(server, NULL, "server login failed: invalid server signature");
 		goto failed;
 	}
 
@@ -711,7 +711,7 @@ bool answer_authreq(PgSocket *server, PktHdr *pkt)
 
 		if (!selected_mechanism) {
 			slog_error(server, "none of the server's SASL authentication mechanisms are supported");
-			kill_pool_logins(server->pool, NULL, "server login failed: none of the server's SASL authentication mechanisms are supported");
+			server_login_rejected(server, NULL, "server login failed: none of the server's SASL authentication mechanisms are supported");
 		} else {
 			res = login_scram_sha_256(server);
 		}

@@ -17,8 +17,11 @@
  */
 
 bool server_proto(SBuf *sbuf, SBufEvent evtype, struct MBuf *pkt)  _MUSTCHECK;
-void kill_pool_logins(PgPool *pool, const char *sqlstate, const char *msg);
-const char * kill_pool_logins_server_error(PgPool *pool, PktHdr *errpkt);
+void server_login_rejected(PgSocket *server, const char *sqlstate, const char *msg);
+void pool_login_round_failed(PgPool *pool);
+void pool_drop_pending_kill(PgPool *pool);
+void pool_kill_pending_clients(PgPool *pool);
+const char * server_login_rejected_by_error(PgSocket *server, PktHdr *errpkt);
 int connection_pool_mode(PgSocket *connection) _MUSTCHECK;
 int probably_wrong_pool_pool_mode(PgPool *pool) _MUSTCHECK;
 int pool_pool_size(PgPool *pool) _MUSTCHECK;

@@ -983,6 +983,31 @@ void adns_cancel(struct DNSContext *ctx, struct DNSToken *tk)
 	free(tk);
 }
 
+/*
+ * The addresses name last resolved to, or NULL when it never resolved. While
+ * a refresh is in flight this is the previous result rather than NULL, so
+ * callers deciding which addresses exist don't see the name disappear every
+ * time its TTL runs out.
+ */
+const struct addrinfo *adns_cached_result(struct DNSContext *ctx, const char *name)
+{
+	struct AANode *node;
+	struct DNSRequest *req;
+
+	/*
+	 * On shutdown the context is freed before the pools are, and killing a
+	 * pool records its logins in progress as failed, which looks here.
+	 */
+	if (!ctx)
+		return NULL;
+
+	node = aatree_search(&ctx->req_tree, (uintptr_t)name);
+	if (!node)
+		return NULL;
+	req = container_of(node, struct DNSRequest, node);
+	return req->result ? req->result : req->oldres;
+}
+
 void adns_info(struct DNSContext *ctx, int *names, int *zones, int *queries, int *pending)
 {
 	*names = ctx->req_tree.count;

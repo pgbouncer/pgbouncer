@@ -515,3 +515,48 @@ def test_show_config_changeable_documented(bouncer):
     for row in bouncer.admin("SHOW CONFIG", row_factory=dict_row):
         documented = "\nRestart: yes\n" in sections.get(row["key"], "")
         assert documented == (row["changeable"] == "no"), row["key"]
+
+
+def config_value(bouncer, key):
+    config = bouncer.admin("SHOW CONFIG", row_factory=dict_row)
+    return next(row["value"] for row in config if row["key"] == key)
+
+
+def test_reload_setting_that_needs_restart(bouncer):
+    """
+    RELOAD keeps the old value of a setting that needs a restart and logs that
+    it did so, but only when the value in the file is really different.
+    """
+    message = "cannot be changed without a restart"
+
+    # the test config already sets listen_port and unix_socket_dir twice
+    with bouncer.log_contains(message, times=0):
+        bouncer.admin("RELOAD")
+
+    # same values written differently, or changed and then set back
+    bouncer.write_ini("unix_socket_mode = 0777")
+    bouncer.write_ini("listen_backlog = 77")
+    bouncer.write_ini("listen_backlog = 128")
+    with bouncer.log_contains(message, times=0):
+        bouncer.admin("RELOAD")
+
+    bouncer.write_ini("listen_backlog = 77")
+    with bouncer.log_contains(rf'parameter "listen_backlog" {message}', times=1):
+        bouncer.admin("RELOAD")
+    assert config_value(bouncer, "listen_backlog") == "128"
+
+
+def test_set_setting_that_needs_restart(bouncer):
+    """
+    SET on a setting that needs a restart keeps the old value and logs that it
+    did so, unless the value is the same as the current one.
+    """
+    message = "cannot be changed without a restart"
+
+    with bouncer.log_contains(rf'parameter "listen_backlog" {message}', times=1):
+        bouncer.admin("SET listen_backlog = 77")
+    assert config_value(bouncer, "listen_backlog") == "128"
+
+    with bouncer.log_contains(message, times=0):
+        bouncer.admin("SET listen_backlog = 128")
+        bouncer.admin("SET unix_socket_mode = 0777")

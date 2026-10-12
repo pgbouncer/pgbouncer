@@ -285,7 +285,58 @@ const char *cf_get(const struct CfContext *cf, const char *sect, const char *key
 	return k->op.getter(&cv);
 }
 
-bool cf_set(const struct CfContext *cf, const char *sect, const char *key, const char *val)
+/*
+ * Does val differ from the current value of a CF_NO_RELOAD key?  Strings are
+ * compared as written, other types after parsing, so that 0777 and 511 count
+ * as the same value.
+ */
+static bool no_reload_value_changed(const struct CfKey *k, void *p, const char *val)
+{
+	union {
+		int i;
+		unsigned int u;
+		usec_t usec;
+		double d;
+	} tmp;
+	char curbuf[128], newbuf[128];
+	const char *cur;
+	struct CfValue cv;
+
+	if (!k->op.getter)
+		return true;
+
+	cv.key_name = k->key_name;
+	cv.extra = k->op.op_extra;
+	cv.value_p = p;
+	cv.buf = curbuf;
+	cv.buflen = sizeof(curbuf);
+	cur = k->op.getter(&cv);
+	if (!cur)
+		cur = "";
+
+	if (k->op.getter == cf_get_str)
+		return strcmp(cur, val) != 0;
+
+	/* parse into a scratch value; these setters do not allocate */
+	memset(&tmp, 0, sizeof(tmp));
+	cv.value_p = &tmp;
+	cv.buf = newbuf;
+	cv.buflen = sizeof(newbuf);
+	if (!k->op.setter(&cv, val))
+		return true;
+	return strcmp(cur, k->op.getter(&cv)) != 0;
+}
+
+static void log_no_reload(const struct CfKey *k)
+{
+	log_info("parameter \"%s\" cannot be changed without a restart", k->key_name);
+}
+
+struct LoaderCtx;
+static bool remember_no_reload(struct LoaderCtx *ctx, const struct CfKey *k, void *p, const char *val);
+
+static bool set_key_value(const struct CfContext *cf, const char *sect, const char *key, const char *val,
+			  struct LoaderCtx *ctx)
 {
 	const struct CfSect *s;
 	const struct CfKey *k;
@@ -318,14 +369,22 @@ bool cf_set(const struct CfContext *cf, const char *sect, const char *key, const
 		/* silently ignore */
 		return true;
 	}
-	if ((k->flags & CF_NO_RELOAD) && cf->loaded) {
-		/* silently ignore */
-		return true;
-	}
 	p = get_dest(base, k);
 	if (!p) {
 		log_error("bug - no base for relative key: %s/%s", sect, key);
 		return false;
+	}
+	if ((k->flags & CF_NO_RELOAD) && cf->loaded) {
+		/*
+		 * Keep the current value, but say so if a different one was
+		 * asked for.  In a file only the last line for a key counts,
+		 * so the check is done after the whole file is read.
+		 */
+		if (ctx)
+			return remember_no_reload(ctx, k, p, val);
+		if (no_reload_value_changed(k, p, val))
+			log_no_reload(k);
+		return true;
 	}
 	cv.key_name = k->key_name;
 	cv.extra = k->op.op_extra;
@@ -335,16 +394,63 @@ bool cf_set(const struct CfContext *cf, const char *sect, const char *key, const
 	return k->op.setter(&cv, val);
 }
 
+bool cf_set(const struct CfContext *cf, const char *sect, const char *key, const char *val)
+{
+	return set_key_value(cf, sect, key, val, NULL);
+}
+
 /*
  * File loader
  */
+
+/* last value a reload gave to a CF_NO_RELOAD key */
+struct NoReloadValue {
+	const struct CfKey *key;
+	void *dest;
+	char *val;
+};
 
 struct LoaderCtx {
 	const struct CfContext *cf;
 	char *cur_sect;
 	void *top_base;
 	bool got_main_sect;
+	struct NoReloadValue *no_reload;
+	int no_reload_count;
 };
+
+static bool remember_no_reload(struct LoaderCtx *ctx, const struct CfKey *k, void *p, const char *val)
+{
+	struct NoReloadValue *nr;
+	char *copy;
+	int i;
+
+	copy = strdup(val);
+	if (!copy)
+		return false;
+
+	for (i = 0; i < ctx->no_reload_count; i++) {
+		nr = &ctx->no_reload[i];
+		if (nr->dest == p) {
+			free(nr->val);
+			nr->key = k;
+			nr->val = copy;
+			return true;
+		}
+	}
+
+	nr = realloc(ctx->no_reload, (ctx->no_reload_count + 1) * sizeof(*nr));
+	if (!nr) {
+		free(copy);
+		return false;
+	}
+	ctx->no_reload = nr;
+	nr = &ctx->no_reload[ctx->no_reload_count++];
+	nr->key = k;
+	nr->dest = p;
+	nr->val = copy;
+	return true;
+}
 
 static bool fill_defaults(struct LoaderCtx *ctx)
 {
@@ -394,7 +500,7 @@ static bool load_handler(void *arg, bool is_sect, const char *key, const char *v
 		log_error("load_init_file: value without section: %s", key);
 		return false;
 	} else {
-		return cf_set(ctx->cf, ctx->cur_sect, key, val);
+		return set_key_value(ctx->cf, ctx->cur_sect, key, val, ctx);
 	}
 }
 
@@ -402,6 +508,7 @@ bool cf_load_file(const struct CfContext *cf, const char *fn)
 {
 	struct LoaderCtx ctx;
 	bool ok;
+	int i;
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.cf = cf;
 
@@ -409,8 +516,15 @@ bool cf_load_file(const struct CfContext *cf, const char *fn)
 	free(ctx.cur_sect);
 	if (ok && !ctx.got_main_sect) {
 		log_error("load_init_file: main section missing from config file");
-		return false;
+		ok = false;
 	}
+	for (i = 0; i < ctx.no_reload_count; i++) {
+		struct NoReloadValue *nr = &ctx.no_reload[i];
+		if (ok && no_reload_value_changed(nr->key, nr->dest, nr->val))
+			log_no_reload(nr->key);
+		free(nr->val);
+	}
+	free(ctx.no_reload);
 	return ok;
 }
 

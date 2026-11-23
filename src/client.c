@@ -795,7 +795,17 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 			disconnect_client(client, true, "no such user");
 		} else {
 			slog_noise(client, "auth query complete");
-			client->link->resetting = true;
+			/*
+			 * Unlink the auth_user server before resuming the client.
+			 * sbuf_continue() processes whatever the client already sent,
+			 * right now, and that can include a complete login followed by
+			 * queries. Those queries must go to a server of the client pool,
+			 * never to this auth_user connection.  The server itself is
+			 * released on its next flush event, because of resetting.
+			 */
+			server->resetting = true;
+			server->link = NULL;
+			client->link = NULL;
 			sbuf_continue(&client->sbuf);
 		}
 		/*

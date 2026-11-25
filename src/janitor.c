@@ -810,8 +810,8 @@ void kill_pool(PgPool *pool)
 {
 	const char *reason = "database removed";
 
-	close_client_list(&pool->active_client_list, reason);
 	close_client_list(&pool->waiting_client_list, reason);
+	close_client_list(&pool->active_client_list, reason);
 	close_login_client_list_for_pool(pool, reason);
 
 	close_client_list(&pool->active_cancel_req_list, reason);

@@ -768,7 +768,14 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		break;
 	case PqMsg_ReadyForQuery:
 		sbuf_prepare_skip(&client->link->sbuf, pkt->len);
-		if (!client->login_user_credentials) {
+		/*
+		 * set_pool() leaves the password-less global entry of an
+		 * already known user in place while the query runs.  Only a
+		 * DataRow replaces it (with credentials from db->user_tree),
+		 * so if it is still there the query did not find the user.
+		 */
+		if (!client->login_user_credentials
+		    || client->login_user_credentials == &client->login_user_credentials->global_user->credentials) {
 			if (cf_log_connections)
 				slog_info(client, "login failed: db=%s", client->db->name);
 			/*
@@ -1148,7 +1155,14 @@ static bool scram_client_first(PgSocket *client, uint32_t datalen, const uint8_t
 		}
 	}
 
-	if (!build_server_first_message(&client->scram_state, user, user->mock_auth ? NULL : user->passwd))
+	/*
+	 * A user with an empty stored password cannot authenticate.  Treat it
+	 * like an unknown user rather than rejecting it outright: passing NULL
+	 * runs the mock exchange (and bypasses any cached verifier), so the
+	 * failure looks like a wrong password and does not reveal that such an
+	 * entry exists.
+	 */
+	if (!build_server_first_message(&client->scram_state, user, (user->mock_auth || !*user->passwd) ? NULL : user->passwd))
 		goto failed;
 	slog_debug(client, "SCRAM server-first-message = \"%s\"", client->scram_state.server_first_message);
 

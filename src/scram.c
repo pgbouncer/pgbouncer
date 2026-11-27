@@ -337,6 +337,14 @@ char *build_client_final_message(PgSocket *server,
 	uint8_t client_proof[SCRAM_SHA_256_KEY_LEN];
 	int enclen;
 
+	enclen = pg_b64_enc_len(sizeof(client_proof));
+
+	/* Make sure the complete message including the proof fits */
+	if (strlen("c=biws,r=") + strlen(state->server_nonce) + strlen(",p=") + enclen >= sizeof(buf)) {
+		slog_error(server, "invalid SCRAM response (nonce too long)");
+		goto failed;
+	}
+
 	snprintf(buf, sizeof(buf), "c=biws,r=%s", state->server_nonce);
 
 	state->client_final_message_without_proof = strdup(buf);
@@ -348,13 +356,9 @@ char *build_client_final_message(PgSocket *server,
 		goto failed;
 
 	len = strlcat(buf, ",p=", sizeof(buf));
-	/* Final string is too long */
-	if (len >= sizeof(buf))
-		goto failed;
-	enclen = pg_b64_enc_len(sizeof(client_proof));
 	enclen = pg_b64_encode(client_proof,
 			       SCRAM_SHA_256_KEY_LEN,
-			       buf + len, enclen);
+			       buf + len, sizeof(buf) - len - 1);
 	if (enclen < 0)
 		goto failed;
 	len += enclen;

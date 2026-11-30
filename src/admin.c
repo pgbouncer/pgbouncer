@@ -1025,7 +1025,7 @@ static bool admin_cmd_pause(PgSocket *admin, const char *arg)
 	if (!arg[0]) {
 		log_info("PAUSE command issued");
 		cf_pause_mode = P_PAUSE;
-		admin->wait_for_response = true;
+		admin->wait_for_pause = true;
 	} else {
 		PgDatabase *db;
 		log_info("PAUSE '%s' command issued", arg);
@@ -1036,7 +1036,7 @@ static bool admin_cmd_pause(PgSocket *admin, const char *arg)
 			return admin_error(admin, "cannot pause admin db: %s", arg);
 		db->db_paused = true;
 		if (count_db_active(db) > 0)
-			admin->wait_for_response = true;
+			admin->wait_for_pause = true;
 		else
 			return admin_ready(admin, "PAUSE");
 	}
@@ -1686,7 +1686,7 @@ void admin_pause_done(void)
 
 	statlist_for_each_safe(item, &admin_pool->active_client_list, tmp) {
 		admin = container_of(item, PgSocket, head);
-		if (!admin->wait_for_response)
+		if (!admin->wait_for_pause)
 			continue;
 
 		switch (cf_pause_mode) {
@@ -1706,7 +1706,7 @@ void admin_pause_done(void)
 		if (!res)
 			disconnect_client(admin, false, "dead admin");
 		else
-			admin->wait_for_response = false;
+			admin->wait_for_pause = false;
 	}
 }
 
@@ -1740,7 +1740,7 @@ void admin_wait_close_done(void)
 void admin_handle_cancel(PgSocket *admin)
 {
 	/* weird, but no reason to fail */
-	if (!admin->wait_for_response && !admin->wait_for_close)
+	if (!admin->wait_for_pause && !admin->wait_for_close)
 		slog_warning(admin, "admin cancel request for non-waiting client?");
 
 	if (cf_shutdown)

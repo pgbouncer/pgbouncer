@@ -19,6 +19,34 @@ async def test_pause_resume(bouncer):
     await task
 
 
+async def test_pause_after_wait_close(bouncer):
+    async with bouncer.admin_runner.acur() as admin:
+        with bouncer.cur(dbname="p3x") as client:
+            client.execute("BEGIN")
+            pause_task = asyncio.ensure_future(admin.execute("PAUSE"))
+            done, pending = await asyncio.wait([pause_task], timeout=1)
+            assert done == set()
+            assert pending == {pause_task}
+            client.execute("COMMIT")
+            await pause_task
+            assert admin.statusmessage == "PAUSE"
+
+            for command in ["RELOAD", "WAIT_CLOSE", "RESUME"]:
+                await admin.execute(command)
+                assert admin.statusmessage == command
+
+            # The completed WAIT_CLOSE must not finish this PAUSE while the
+            # client is still in a transaction.
+            client.execute("BEGIN")
+            pause_task = asyncio.ensure_future(admin.execute("PAUSE"))
+            done, pending = await asyncio.wait([pause_task], timeout=1)
+            assert done == set(), admin.statusmessage
+            assert pending == {pause_task}
+            client.execute("COMMIT")
+            await pause_task
+            assert admin.statusmessage == "PAUSE"
+
+
 def test_enable_disable(bouncer):
     bouncer.test()
     bouncer.admin("disable p0")

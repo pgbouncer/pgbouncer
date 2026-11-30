@@ -1264,7 +1264,7 @@ static bool admin_cmd_wait_close(PgSocket *admin, const char *arg)
 			active += count_db_active(db);
 		}
 		if (active > 0)
-			admin->wait_for_response = true;
+			admin->wait_for_close = true;
 		else
 			return admin_ready(admin, "WAIT_CLOSE");
 	} else {
@@ -1278,7 +1278,7 @@ static bool admin_cmd_wait_close(PgSocket *admin, const char *arg)
 			return admin_error(admin, "cannot wait in admin db: %s", arg);
 		db->db_wait_close = true;
 		if (count_db_active(db) > 0)
-			admin->wait_for_response = true;
+			admin->wait_for_close = true;
 		else
 			return admin_ready(admin, "WAIT_CLOSE");
 	}
@@ -1713,12 +1713,18 @@ void admin_pause_done(void)
 void admin_wait_close_done(void)
 {
 	struct List *item, *tmp;
+	PgPool *pool;
 	PgSocket *admin;
 	bool res;
 
+	statlist_for_each(item, &pool_list) {
+		pool = container_of(item, PgPool, head);
+		pool->db->db_wait_close = false;
+	}
+
 	statlist_for_each_safe(item, &admin_pool->active_client_list, tmp) {
 		admin = container_of(item, PgSocket, head);
-		if (!admin->wait_for_response)
+		if (!admin->wait_for_close)
 			continue;
 
 		res = admin_ready(admin, "WAIT_CLOSE");
@@ -1726,7 +1732,7 @@ void admin_wait_close_done(void)
 		if (!res)
 			disconnect_client(admin, false, "dead admin");
 		else
-			admin->wait_for_response = false;
+			admin->wait_for_close = false;
 	}
 }
 
@@ -1734,7 +1740,7 @@ void admin_wait_close_done(void)
 void admin_handle_cancel(PgSocket *admin)
 {
 	/* weird, but no reason to fail */
-	if (!admin->wait_for_response)
+	if (!admin->wait_for_response && !admin->wait_for_close)
 		slog_warning(admin, "admin cancel request for non-waiting client?");
 
 	if (cf_shutdown)

@@ -729,6 +729,7 @@ struct PgSocket {
 	bool admin_user : 1;		/* console client: has admin rights */
 	bool own_user : 1;		/* console client: client with same uid on unix socket */
 	bool wait_for_response : 1;	/* console client: waits for completion of PAUSE cmd */
+	bool wait_for_close : 1;	/* console client: waits for completion of WAIT_CLOSE cmd */
 
 	bool wait_sslchar : 1;		/* server: waiting for ssl response: S/N */
 	/* server: received an ErrorResponse, waiting for ReadyForQuery to clear

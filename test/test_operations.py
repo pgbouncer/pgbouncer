@@ -104,6 +104,63 @@ async def test_sigusr2_cancels_pending_pause(bouncer):
     await sleep_task
 
 
+async def test_pause_after_wait_close(bouncer):
+    async with bouncer.admin_runner.acur() as admin:
+        with bouncer.cur(dbname="p3x") as client:
+            client.execute("BEGIN")
+            pause_task = asyncio.ensure_future(admin.execute("PAUSE"))
+            await wait_for_admin_row(bouncer, "SHOW STATE", key="paused", value="yes")
+            done, pending = await asyncio.wait([pause_task], timeout=1)
+            assert done == set()
+            assert pending == {pause_task}
+            client.execute("COMMIT")
+            await pause_task
+            assert admin.statusmessage == "PAUSE"
+
+            for command in ["RELOAD", "WAIT_CLOSE", "RESUME"]:
+                await admin.execute(command)
+                assert admin.statusmessage == command
+
+            # The completed WAIT_CLOSE must not finish this PAUSE while the
+            # client is still in a transaction.
+            client.execute("BEGIN")
+            pause_task = asyncio.ensure_future(admin.execute("PAUSE"))
+            await wait_for_admin_row(bouncer, "SHOW STATE", key="paused", value="yes")
+            done, pending = await asyncio.wait([pause_task], timeout=1)
+            assert done == set(), admin.statusmessage
+            assert pending == {pause_task}
+            client.execute("COMMIT")
+            await pause_task
+            assert admin.statusmessage == "PAUSE"
+
+
+@pytest.mark.parametrize("existing_pool", [False, True])
+async def test_completed_wait_close_does_not_delay_other_database(
+    bouncer, existing_pool
+):
+    if existing_pool:
+        bouncer.test(dbname="p3")
+    await bouncer.aadmin("WAIT_CLOSE p3")
+
+    with bouncer.cur(dbname="p3x") as target:
+        target.execute("BEGIN")
+        await bouncer.aadmin("RECONNECT p3x")
+        wait_close = bouncer.aadmin("WAIT_CLOSE p3x")
+        for _ in wait_until("WAIT_CLOSE p3x was not issued", interval=0):
+            if "WAIT_CLOSE 'p3x' command issued" in bouncer.log_path.read_text():
+                break
+            await asyncio.sleep(0.1)
+
+        with bouncer.cur(dbname="p3") as other:
+            other.execute("BEGIN")
+            await bouncer.aadmin("RECONNECT p3")
+            target.execute("COMMIT")
+            done, _ = await asyncio.wait([wait_close], timeout=5)
+
+    await wait_close
+    assert wait_close in done, "WAIT_CLOSE p3x waited for p3"
+
+
 def test_enable_disable(bouncer):
     bouncer.test()
     bouncer.admin("disable p0")

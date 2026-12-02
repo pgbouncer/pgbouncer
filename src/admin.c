@@ -1257,18 +1257,17 @@ static bool admin_cmd_wait_close(PgSocket *admin, const char *arg)
 	if (!arg[0]) {
 		struct List *item;
 		PgPool *pool;
-		int active = 0;
+		bool wait = false;
 
 		log_info("WAIT_CLOSE command issued");
 		statlist_for_each(item, &pool_list) {
-			PgDatabase *db;
-
 			pool = container_of(item, PgPool, head);
-			db = pool->db;
-			db->db_wait_close = true;
-			active += count_db_active(db);
+			if (pool_server_count(pool) > 0) {
+				pool->db->db_wait_close = true;
+				wait = true;
+			}
 		}
-		if (active > 0)
+		if (wait)
 			admin->admin_wait = ADMIN_WAIT_CLOSE;
 		else
 			return admin_ready(admin, "WAIT_CLOSE");
@@ -1281,11 +1280,12 @@ static bool admin_cmd_wait_close(PgSocket *admin, const char *arg)
 			return admin_error(admin, "no such database: %s", arg);
 		if (db == admin->pool->db)
 			return admin_error(admin, "cannot wait in admin db: %s", arg);
-		db->db_wait_close = true;
-		if (count_db_active(db) > 0)
+		if (count_db_active(db) > 0) {
+			db->db_wait_close = true;
 			admin->admin_wait = ADMIN_WAIT_CLOSE;
-		else
+		} else {
 			return admin_ready(admin, "WAIT_CLOSE");
+		}
 	}
 
 	return true;
@@ -1737,11 +1737,25 @@ void admin_pause_cancel(const char *target)
 	}
 }
 
+static void clear_db_wait_close(struct StatList *databases)
+{
+	struct List *item;
+	PgDatabase *db;
+
+	statlist_for_each(item, databases) {
+		db = container_of(item, PgDatabase, head);
+		db->db_wait_close = false;
+	}
+}
+
 void admin_wait_close_done(void)
 {
 	struct List *item, *tmp;
 	PgSocket *admin;
 	bool res;
+
+	clear_db_wait_close(&database_list);
+	clear_db_wait_close(&autodatabase_idle_list);
 
 	statlist_for_each_safe(item, &admin_pool->active_client_list, tmp) {
 		admin = container_of(item, PgSocket, head);

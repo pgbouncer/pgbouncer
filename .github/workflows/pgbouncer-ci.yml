@@ -16,8 +16,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Never cancel in-progress runs on master, so every commit is fully tested.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  # Never cancel in-progress runs on master or stable branches, so every commit
+  # is fully tested.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/heads/stable-') }}
 
 env:
   DEBIAN_FRONTEND: noninteractive
@@ -155,13 +156,14 @@ jobs:
           if-no-files-found: ignore
 
   # The native-runner builds Cirrus only ran on manual trigger. Reuses the
-  # `linux` job's steps via a YAML anchor. Runs on master, on manual dispatch,
-  # or when a PR carries the `ci-full` label.
+  # `linux` job's steps via a YAML anchor. Runs on master and stable
+  # branches, on manual dispatch, or when a PR carries the `ci-full` label.
   linux-extra:
     name: Linux extra (${{ matrix.name }})
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/master' ||
+      startsWith(github.ref, 'refs/heads/stable-') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ${{ matrix.runner || 'ubuntu-22.04' }}
     strategy:
@@ -202,6 +204,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/master' ||
+      startsWith(github.ref, 'refs/heads/stable-') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ubuntu-latest
     container:
@@ -260,6 +263,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/master' ||
+      startsWith(github.ref, 'refs/heads/stable-') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ubuntu-latest
     container:
@@ -325,6 +329,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/master' ||
+      startsWith(github.ref, 'refs/heads/stable-') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ubuntu-latest
     container:
@@ -497,6 +502,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.ref == 'refs/heads/master' ||
+      startsWith(github.ref, 'refs/heads/stable-') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
     runs-on: ubuntu-latest
     steps:

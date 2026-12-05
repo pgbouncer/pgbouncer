@@ -731,11 +731,14 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		}
 		if (length == (uint32_t)-1) {
 			/*
-			 * NULL - set an md5 password with an impossible value,
-			 * so that nothing will ever match
+			 * NULL - the role has no usable password (for example
+			 * an expired role under the default auth_query, or a
+			 * role created without a password).  Store an empty
+			 * password, which check_client_passwd() and
+			 * scram_client_first() never accept.
 			 */
-			password = "md5";
-			length = 3;
+			password = "";
+			length = 0;
 		} else {
 			if (!mbuf_get_chars(&pkt->data, length, &password)) {
 				disconnect_server(server, false, "bad packet");

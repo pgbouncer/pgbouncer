@@ -452,17 +452,21 @@ currently throws an error such as:
 ERROR:  cached plan must not change result type
 ```
 
-When PgBouncer sees this error for a prepared statement that it tracks, it
-marks that statement as stale. A stale statement behaves as it would when the
-client is connected to PostgreSQL directly: using it keeps returning the error
-above, on every server connection (also on those that did not have the
-statement prepared yet), until the client prepares the statement again. A new
-`Parse` for the same query string creates a new statement, so clients that
-prepare the statement again after the error (like asyncpg does), and clients
-that connect after the migration, are not affected by the stale statement.
+When PostgreSQL returns an error with SQLSTATE `0A000` (feature not supported)
+for a `Bind` or `Describe` of a prepared statement that PgBouncer tracks, it
+marks that statement as stale. The error that made it stale is then sent to
+every client that uses the stale statement later on, instead of the
+"prepared statement does not exist" error that the server would return. This
+behaves as it would when the client is connected to PostgreSQL directly:
+using the stale statement keeps returning the same error, on every server
+connection (also on those that did not have the statement prepared yet), until
+the client prepares the statement again. A new `Parse` for the same query
+string creates a new statement, so clients that prepare the statement again
+after the error (like asyncpg does), and clients that connect after the
+migration, are not affected by the stale statement.
 
-Note that PgBouncer only detects this error if PostgreSQL sends its message in
-English, because PostgreSQL does not use a separate error code for it.
+The error is detected by its SQLSTATE, so this works regardless of the language
+that the server uses for its messages.
 
 You can avoid such errors by not having multiple clients that use the exact
 same query string in a prepared statement, but expecting different argument or

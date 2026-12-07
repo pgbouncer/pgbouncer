@@ -420,7 +420,7 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 	PgSocket *client = server->link;
 	bool async_response = false;
 	bool ignore_packet = false;
-	bool replace_error = false;
+	PgPreparedStatement *replace_with = NULL;
 
 	Assert(!server->pool->db->admin);
 
@@ -495,7 +495,7 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 		 * received completely.
 		 */
 		if (is_prepared_statements_enabled(server)
-		    && !inspect_prepared_statement_error(server, pkt, &replace_error))
+		    && inspect_prepared_statement_error(server, pkt, &replace_with) == STMT_ERR_WAIT)
 			return false;
 
 		/* ErrorResponse and CommandComplete show end of copy mode */
@@ -628,19 +628,19 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 	} else if (client) {
 		if (client->state == CL_LOGIN) {
 			return handle_auth_query_response(client, pkt);
-		} else if (replace_error) {
+		} else if (replace_with) {
 			/*
 			 * The client used a stale prepared statement. Instead of
 			 * the error from the server (which says that the
-			 * statement does not exist) it gets the error that
-			 * PostgreSQL would have given for it. We don't flush
-			 * fake responses here, since the failed request is
-			 * still at the head of the queue.
+			 * statement does not exist) it gets the error that made
+			 * the statement stale. We don't flush fake responses
+			 * here, since the failed request is still at the head of
+			 * the queue.
 			 */
 			slog_debug(server, "replacing error for stale prepared statement");
 			sbuf_prepare_skip(sbuf, pkt->len);
 			server->sbuf.extra_packet_queue_after = true;
-			if (!queue_stale_statement_error(server, client)) {
+			if (!queue_stale_statement_error(server, client, replace_with)) {
 				disconnect_client(client, true, "out of memory");
 				disconnect_server(server, true, "out of memory");
 				return false;

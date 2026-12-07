@@ -8,6 +8,7 @@
 
 #include "bouncer.h"
 
+#include <usual/err.h>
 #include <usual/hashtab-impl.h>
 #include <usual/slab.h>
 
@@ -69,6 +70,8 @@ static PgPreparedStatement *create_prepared_statement(PgParsePacket *pkt)
 	ps->query_id = next_unique_query_id;
 	ps->use_count = 0;
 	ps->stale = false;
+	ps->stale_level = NULL;
+	ps->stale_message = NULL;
 	ps->query_and_parameters_len = pkt->query_and_parameters_len;
 	memcpy(ps->query_and_parameters,
 	       pkt->query_and_parameters,
@@ -189,22 +192,40 @@ static void unref_prepared_statement(PgPreparedStatement *ps)
 		return;
 	if (!ps->stale)
 		HASH_DEL(prepared_statements, ps);
+	free(ps->stale_level);
+	free(ps->stale_message);
 	free(ps);
 }
 
 /*
- * Mark the prepared statement as stale, because PostgreSQL told us that its
- * result type changed. From now on a Parse with the same query text creates
- * a new statement, instead of reusing this one.
+ * Mark the prepared statement as stale, because PostgreSQL returned an error
+ * for it that we cannot recover from on our side (e.g. the result type of the
+ * statement changed). From now on a Parse with the same query text creates a
+ * new statement, instead of reusing this one. The error is kept, so that it
+ * can be replayed to clients that use the stale statement later on.
  */
-static void mark_prepared_statement_stale(PgSocket *server, PgPreparedStatement *ps)
+static void mark_prepared_statement_stale(PgSocket *server, PgPreparedStatement *ps, const char *level, const char *msg)
 {
 	if (ps->stale)
 		return;
-	slog_info(server, "prepared statement '%s' became stale: %s",
-		  ps->stmt_name, STALE_STMT_MESSAGE);
+	slog_info(server, "prepared statement '%s' became stale: %s: %s",
+		  ps->stmt_name, level, msg);
+	ps->stale_level = xstrdup(level);
+	ps->stale_message = xstrdup(msg);
 	ps->stale = true;
 	HASH_DEL(prepared_statements, ps);
+}
+
+/*
+ * Drop the reference that a request holds on its prepared statement. Must be
+ * called when the request is removed from the outstanding requests queue.
+ */
+void release_request_prepared_statement(OutstandingRequest *request)
+{
+	if (request->ps == NULL)
+		return;
+	unref_prepared_statement(request->ps);
+	request->ps = NULL;
 }
 
 /*
@@ -567,7 +588,8 @@ static bool add_statement_request(PgSocket *client, char type, PgPreparedStateme
 	el = statlist_last(&client->link->outstanding_requests);
 	Assert(el);
 	outstanding_request = container_of(el, OutstandingRequest, node);
-	outstanding_request->ps_query_id = ps->query_id;
+	outstanding_request->ps = ps;
+	ps->use_count += 1;
 	outstanding_request->stale_ps = unavailable;
 	return true;
 }
@@ -828,36 +850,37 @@ void free_server_prepared_statements(PgSocket *server)
  * Inspect an ErrorResponse that was sent by the server, to see if it tells us
  * something about the prepared statements that we track.
  *
- * If the server rejected a Bind or Describe because the result type of the
- * prepared statement changed (e.g. due to an ALTER TABLE), then we mark the
- * statement as stale. PostgreSQL will never accept that statement again, since
- * its result type is fixed when the client prepares it. And the clients that
- * share the statement cannot be told about the new result type in a way that
- * the protocol supports. So all of them get an error, just like they would
- * when connected to PostgreSQL directly. And new Parse messages with the same
- * query text create a new statement instead of getting this stale one.
+ * If the server returns the feature_not_supported error (SQLSTATE 0A000) for a
+ * Bind or Describe of a tracked statement, then we mark the statement as
+ * stale. PostgreSQL fails the same request again on every server connection
+ * that has the statement prepared, because the client was already told what
+ * the result looks like. Clients that prepare the statement again (or connect
+ * later) must not get the stale statement, so new Parse messages with the same
+ * query text create a new one.
+ *
+ * The SQLSTATE is the only thing we compare. The message text is not used,
+ * because it depends on lc_messages, and because other errors with this code
+ * can be returned for a Bind or Describe as well. For those, marking the
+ * statement stale only costs a new Parse for the clients that use it next.
  *
  * If the request that failed was one for a stale statement that is not
  * prepared on the server (see ensure_statement_is_prepared_on_server), then
- * *replace_error is set to true. The caller should then not forward the
- * "prepared statement does not exist" error that the server sent, but
- * queue_stale_statement_error() instead.
+ * the "prepared statement does not exist" error is replaced by the error that
+ * made the statement stale. In that case *replace_with is set to the stale
+ * statement, and the caller should send queue_stale_statement_error() instead
+ * of the server's error.
  *
- * Note: the error message is only recognized if the server sends it in
- * English, because PostgreSQL does not use a unique SQLSTATE for it.
- *
- * Returns false if the packet is not completely buffered yet, in that case
- * this should be called again once more data is available.
+ * Returns STMT_ERR_WAIT if the packet is not completely buffered yet. In that
+ * case this should be called again once more data is available.
  */
-bool inspect_prepared_statement_error(PgSocket *server, PktHdr *pkt, bool *replace_error)
+StmtErrorAction inspect_prepared_statement_error(PgSocket *server, PktHdr *pkt, PgPreparedStatement **replace_with)
 {
 	OutstandingRequest *request;
-	PgServerPreparedStatement *server_ps = NULL;
 	struct List *el;
 	PktHdr errpkt;
 	const char *level, *msg, *sqlstate;
 
-	*replace_error = false;
+	*replace_with = NULL;
 
 	/*
 	 * The server responds in order, so the failed request is the first one
@@ -865,52 +888,60 @@ bool inspect_prepared_statement_error(PgSocket *server, PktHdr *pkt, bool *repla
 	 */
 	el = statlist_first(&server->outstanding_requests);
 	if (!el)
-		return true;
+		return STMT_ERR_FORWARD;
 	request = container_of(el, OutstandingRequest, node);
-	if (request->ps_query_id == 0)
-		return true;
+	if (request->ps == NULL)
+		return STMT_ERR_FORWARD;
 	Assert(request->type == PqMsg_Bind || request->type == PqMsg_Describe);
 
 	if (incomplete_pkt(pkt)) {
 		/*
-		 * The errors that we're interested in are small. So we don't
-		 * wait for errors that wouldn't even fit in our buffer.
+		 * We can only wait for packets that fit in our buffer. Bigger
+		 * errors are forwarded without inspection.
 		 */
-		return pkt->len > (unsigned) cf_sbuf_len;
+		if (pkt->len > (unsigned) cf_sbuf_len)
+			return STMT_ERR_FORWARD;
+		return STMT_ERR_WAIT;
 	}
 
 	/* Parse a copy, so the packet is still unread when it gets forwarded */
 	errpkt = *pkt;
 	parse_server_error(&errpkt, &level, &msg, &sqlstate);
 	if (!msg || !sqlstate)
-		return true;
+		return STMT_ERR_FORWARD;
 
 	if (request->stale_ps) {
-		if (strcmp(sqlstate, UNKNOWN_STMT_SQLSTATE) == 0)
-			*replace_error = true;
-		return true;
+		if (strcmp(sqlstate, UNKNOWN_STMT_SQLSTATE) == 0) {
+			*replace_with = request->ps;
+			return STMT_ERR_REPLACE;
+		}
+		return STMT_ERR_FORWARD;
 	}
 
-	if (strcmp(sqlstate, STALE_STMT_SQLSTATE) != 0 || strcmp(msg, STALE_STMT_MESSAGE) != 0)
-		return true;
-
-	HASH_FIND_UINT64(server->server_prepared_statements, &request->ps_query_id, server_ps);
-	if (server_ps)
-		mark_prepared_statement_stale(server, server_ps->ps);
-	return true;
+	if (strcmp(sqlstate, FEATURE_NOT_SUPPORTED_SQLSTATE) == 0)
+		mark_prepared_statement_stale(server, request->ps, level ? level : "ERROR", msg);
+	return STMT_ERR_FORWARD;
 }
 
 /*
- * Queue the error that PostgreSQL gives when the result type of a prepared
- * statement changed. This replaces the error of the server for a request on a
- * stale statement, see inspect_prepared_statement_error.
+ * Queue the error that made a prepared statement stale. This replaces the
+ * error of the server for a request on a stale statement, see
+ * inspect_prepared_statement_error. The client gets the same error that it
+ * would have gotten from PostgreSQL for the statement, so it prepares the
+ * statement again.
  */
-bool queue_stale_statement_error(PgSocket *server, PgSocket *client)
+bool queue_stale_statement_error(PgSocket *server, PgSocket *client, PgPreparedStatement *ps)
 {
-	bool res;
+	PktBuf *buf;
 
-	QUEUE_wrap(512, pktbuf_write_generic, res, server, client,
-		   PqMsg_ErrorResponse, "cscscscsc",
-		   'S', "ERROR", 'V', "ERROR", 'C', STALE_STMT_SQLSTATE, 'M', STALE_STMT_MESSAGE, 0);
-	return res;
+	Assert(ps->stale);
+	buf = pktbuf_dynamic(128);
+	if (buf == NULL)
+		return false;
+	pktbuf_write_generic(buf, PqMsg_ErrorResponse, "cscscscsc",
+			     'S', ps->stale_level,
+			     'V', ps->stale_level,
+			     'C', FEATURE_NOT_SUPPORTED_SQLSTATE,
+			     'M', ps->stale_message, 0);
+	return sbuf_queue_packet(&server->sbuf, &client->sbuf, buf);
 }

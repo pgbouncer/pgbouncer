@@ -207,6 +207,7 @@ static void server_free(PgSocket *server)
 		statlist_remove(&server->canceling_clients, el);
 		if (request->server_ps)
 			free_server_prepared_statement(request->server_ps);
+		release_request_prepared_statement(request);
 		slab_free(outstanding_request_cache, request);
 	}
 
@@ -1086,6 +1087,10 @@ bool add_outstanding_request(PgSocket *client, char type, ResponseAction action)
 		return false;
 	request->type = type;
 	request->action = action;
+	request->server_ps = NULL;
+	request->server_ps_query_id = 0;
+	request->ps = NULL;
+	request->stale_ps = false;
 	statlist_append(&server->outstanding_requests, &request->node);
 	slog_noise(client, "add_outstanding_request: added %c, still outstanding %d",
 		   type, statlist_count(&client->link->outstanding_requests));
@@ -1126,6 +1131,7 @@ bool pop_outstanding_request(PgSocket *server, const char types[], bool *skip)
 	if (request->server_ps != NULL) {
 		free_server_prepared_statement(request->server_ps);
 	}
+	release_request_prepared_statement(request);
 	slab_free(outstanding_request_cache, request);
 	return true;
 }
@@ -1160,6 +1166,7 @@ bool clear_outstanding_requests_until(PgSocket *server, const char types[])
 				   HASH_COUNT(server->server_prepared_statements));
 		}
 		statlist_remove(&server->outstanding_requests, item);
+		release_request_prepared_statement(request);
 		slab_free(outstanding_request_cache, request);
 
 		if (strchr(types, type))

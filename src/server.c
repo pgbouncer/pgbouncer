@@ -420,6 +420,7 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 	PgSocket *client = server->link;
 	bool async_response = false;
 	bool ignore_packet = false;
+	bool replace_error = false;
 
 	Assert(!server->pool->db->admin);
 
@@ -485,6 +486,17 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 			disconnect_server(server, true, "invalid server parameter");
 			return false;
 		}
+
+		/*
+		 * Check if the error tells us that a prepared statement became
+		 * stale (because its result type changed). This is done before
+		 * anything else, because it needs the request that failed to
+		 * still be in the queue and it can ask for the packet to be
+		 * received completely.
+		 */
+		if (is_prepared_statements_enabled(server)
+		    && !inspect_prepared_statement_error(server, pkt, &replace_error))
+			return false;
 
 		/* ErrorResponse and CommandComplete show end of copy mode */
 		if (server->copy_mode) {
@@ -616,6 +628,23 @@ static bool handle_server_work(PgSocket *server, PktHdr *pkt)
 	} else if (client) {
 		if (client->state == CL_LOGIN) {
 			return handle_auth_query_response(client, pkt);
+		} else if (replace_error) {
+			/*
+			 * The client used a stale prepared statement. Instead of
+			 * the error from the server (which says that the
+			 * statement does not exist) it gets the error that
+			 * PostgreSQL would have given for it. We don't flush
+			 * fake responses here, since the failed request is
+			 * still at the head of the queue.
+			 */
+			slog_debug(server, "replacing error for stale prepared statement");
+			sbuf_prepare_skip(sbuf, pkt->len);
+			server->sbuf.extra_packet_queue_after = true;
+			if (!queue_stale_statement_error(server, client)) {
+				disconnect_client(client, true, "out of memory");
+				disconnect_server(server, true, "out of memory");
+				return false;
+			}
 		} else if (ignore_packet) {
 			slog_noise(server, "not forwarding packet with type '%c' from server", pkt->type);
 			sbuf_prepare_skip(sbuf, pkt->len);

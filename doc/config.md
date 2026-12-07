@@ -452,13 +452,32 @@ currently throws an error such as:
 ERROR:  cached plan must not change result type
 ```
 
+When PgBouncer sees this error for a prepared statement that it tracks, it
+marks that statement as stale. A stale statement behaves as it would when the
+client is connected to PostgreSQL directly: using it keeps returning the error
+above, on every server connection (also on those that did not have the
+statement prepared yet), until the client prepares the statement again. A new
+`Parse` for the same query string creates a new statement, so clients that
+prepare the statement again after the error (like asyncpg does), and clients
+that connect after the migration, are not affected by the stale statement.
+
+Note that PgBouncer only detects this error if PostgreSQL sends its message in
+English, because PostgreSQL does not use a separate error code for it.
+
 You can avoid such errors by not having multiple clients that use the exact
 same query string in a prepared statement, but expecting different argument or
 result types. One of the most common ways of running into this issue is during
 a DDL migration where you add a new column or change a column type on an
-existing table. In those cases you can run `RECONNECT` on the PgBouncer admin
-console after doing the migration to force a re-prepare of the query and make
-the error go away.
+existing table. Preferably clients should not use `SELECT *` in prepared
+statements.
+
+Running `RECONNECT` on the PgBouncer admin console after doing the migration
+makes PgBouncer prepare the statements again on the new server connections. But
+note that this only works well for clients that did not cache the old result
+type. A client that prepared the statement before the migration and never saw
+the error above, can then receive rows that don't match the result type that
+it expects. The most reliable way to handle such a migration is to make
+clients prepare their statements again.
 
 Default: 200
 

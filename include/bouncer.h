@@ -671,6 +671,23 @@ typedef struct OutstandingRequest {
 	PgServerPreparedStatement *server_ps;
 
 	uint64_t server_ps_query_id;
+
+	/*
+	 * For Bind and Describe requests that use a tracked prepared statement:
+	 * the query_id of that statement. It is used to find the statement if
+	 * the server responds with an error.
+	 */
+	uint64_t ps_query_id;
+
+	/*
+	 * Set when the statement is stale and not (or no longer) prepared on the
+	 * server. We still forward the request, so the server fails it and
+	 * discards the rest of the pipeline up to the next Sync like it does for
+	 * any error. The "prepared statement does not exist" error that the
+	 * server sends is then replaced with the error that PostgreSQL would
+	 * have sent if the statement was still prepared there.
+	 */
+	bool stale_ps;
 } OutstandingRequest;
 
 enum ReplicationType {

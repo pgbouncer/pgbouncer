@@ -68,6 +68,7 @@ static PgPreparedStatement *create_prepared_statement(PgParsePacket *pkt)
 	next_unique_query_id += 1;
 	ps->query_id = next_unique_query_id;
 	ps->use_count = 0;
+	ps->stale = false;
 	ps->query_and_parameters_len = pkt->query_and_parameters_len;
 	memcpy(ps->query_and_parameters,
 	       pkt->query_and_parameters,
@@ -179,16 +180,41 @@ static void skip_possibly_completely_buffered_packet(PgSocket *client, PktHdr *p
 
 
 /*
+ * Drop one reference to the prepared statement and free it when it was the
+ * last one. A stale statement was already removed from the global hash table.
+ */
+static void unref_prepared_statement(PgPreparedStatement *ps)
+{
+	if (--ps->use_count > 0)
+		return;
+	if (!ps->stale)
+		HASH_DEL(prepared_statements, ps);
+	free(ps);
+}
+
+/*
+ * Mark the prepared statement as stale, because PostgreSQL told us that its
+ * result type changed. From now on a Parse with the same query text creates
+ * a new statement, instead of reusing this one.
+ */
+static void mark_prepared_statement_stale(PgSocket *server, PgPreparedStatement *ps)
+{
+	if (ps->stale)
+		return;
+	slog_info(server, "prepared statement '%s' became stale: %s",
+		  ps->stmt_name, STALE_STMT_MESSAGE);
+	ps->stale = true;
+	HASH_DEL(prepared_statements, ps);
+}
+
+/*
  * Unregister prepared statement at server
  */
 void free_server_prepared_statement(PgServerPreparedStatement *server_ps)
 {
 	if (server_ps == NULL)
 		return;
-	if (--server_ps->ps->use_count == 0) {
-		HASH_DEL(prepared_statements, server_ps->ps);
-		free(server_ps->ps);
-	}
+	unref_prepared_statement(server_ps->ps);
 	slab_free(server_prepared_statement_cache, server_ps);
 }
 
@@ -220,6 +246,36 @@ bool add_prepared_statement(PgSocket *server, PgServerPreparedStatement *server_
 
 
 /*
+ * Send a Close for the given prepared statement to the server and remove it
+ * from the server its cache. The client does not receive the response.
+ *
+ * The statement is removed from the cache, but we don't free the memory yet.
+ * Because we might still need to add it back if the Close fails. It is freed
+ * once the server responded to the Close.
+ */
+static bool queue_close_server_statement(PgSocket *client, PgSocket *server, PgServerPreparedStatement *server_ps)
+{
+	OutstandingRequest *outstanding_request;
+	struct List *el;
+	int res;
+
+	QUEUE_CloseStmt(res, client, server, server_ps->ps->stmt_name);
+	if (!res)
+		return false;
+
+	if (!add_outstanding_request(client, PqMsg_Close, RA_SKIP))
+		return false;
+	el = statlist_last(&server->outstanding_requests);
+	Assert(el);
+	outstanding_request = container_of(el, OutstandingRequest, node);
+	outstanding_request->server_ps = server_ps;
+
+	slog_noise(server, "prepared statement '%s' deleted from server cache", server_ps->ps->stmt_name);
+	HASH_DEL(server->server_prepared_statements, server_ps);
+	return true;
+}
+
+/*
  * Register prepared statement in the server its cache. If the cache is full, we
  * evict the least recently used query/queries before adding a new one.
  *
@@ -231,7 +287,6 @@ static bool register_prepared_statement(PgSocket *client, PgSocket *server, PgSe
 	struct PgServerPreparedStatement *current, *tmp;
 	OutstandingRequest *outstanding_request;
 	struct List *el;
-	int res;
 
 	Assert(server_ps);
 
@@ -263,26 +318,8 @@ static bool register_prepared_statement(PgSocket *client, PgSocket *server, PgSe
 			break;
 		}
 
-		QUEUE_CloseStmt(res, client, server, current->ps->stmt_name);
-		if (!res) {
+		if (!queue_close_server_statement(client, server, current))
 			return false;
-		}
-
-		if (!add_outstanding_request(client, PqMsg_Close, RA_SKIP)) {
-			return false;
-		}
-		el = statlist_last(&server->outstanding_requests);
-		Assert(el);
-		outstanding_request = container_of(el, OutstandingRequest, node);
-		outstanding_request->server_ps = current;
-
-		/*
-		 * We remove the statement from the cache, but we don't
-		 * free the memory yet. Because we might still need to
-		 * add it back if the Close fails.
-		 */
-		slog_noise(server, "prepared statement '%s' deleted from server cache", current->ps->stmt_name);
-		HASH_DEL(server->server_prepared_statements, current);
 	}
 
 	return true;
@@ -439,15 +476,34 @@ static PgClientPreparedStatement *get_client_prepared_statement(PgSocket *client
  * no-op, except that we mark the prepared statement as used in the LRU cache
  * of the server.
  *
+ * A stale statement (see mark_prepared_statement_stale) is never prepared
+ * again, and if the server still has it prepared then we close it there. The
+ * client that tries to use it should get the same error as PostgreSQL gave
+ * when it found out the statement was stale, so it can prepare the statement
+ * again. In that case *unavailable is set to true and the statement is not
+ * prepared on the server when this returns. The caller still forwards its
+ * Bind/Describe packet, which then makes the server fail the request.
+ *
  * This returns false if it cannot allocate any needed memory.
  */
-static bool ensure_statement_is_prepared_on_server(PgSocket *server, PgPreparedStatement *ps)
+static bool ensure_statement_is_prepared_on_server(PgSocket *server, PgPreparedStatement *ps, bool *unavailable)
 {
 	PgSocket *client = server->link;
 	PgServerPreparedStatement *server_ps = NULL;
 	PktBuf *buf;
 
+	*unavailable = false;
+
 	HASH_FIND_UINT64(server->server_prepared_statements, &ps->query_id, server_ps);
+	if (ps->stale) {
+		slog_debug(server, "prepared statement '%s' (query '%s') is stale, not preparing it",
+			   ps->stmt_name, ps->query_and_parameters);
+		*unavailable = true;
+		if (server_ps)
+			return queue_close_server_statement(client, server, server_ps);
+		return true;
+	}
+
 	if (server_ps) {
 		/*
 		 * The statement is already prepared. Move it to the start of
@@ -496,6 +552,27 @@ static bool ensure_statement_is_prepared_on_server(PgSocket *server, PgPreparedS
 
 
 /*
+ * Track a Bind or Describe request that is forwarded to the server, and which
+ * uses the given prepared statement. The response of the server is forwarded
+ * to the client. See PgSocket's OutstandingRequest for the meaning of
+ * "unavailable".
+ */
+static bool add_statement_request(PgSocket *client, char type, PgPreparedStatement *ps, bool unavailable)
+{
+	OutstandingRequest *outstanding_request;
+	struct List *el;
+
+	if (!add_outstanding_request(client, type, RA_FORWARD))
+		return false;
+	el = statlist_last(&client->link->outstanding_requests);
+	Assert(el);
+	outstanding_request = container_of(el, OutstandingRequest, node);
+	outstanding_request->ps_query_id = ps->query_id;
+	outstanding_request->stale_ps = unavailable;
+	return true;
+}
+
+/*
  * Handle a Bind packet for a named prepared statement
  *
  * Rewrites the given Bind packet to use the server-side statement name instead
@@ -511,6 +588,7 @@ bool handle_bind_command(PgSocket *client, PktHdr *pkt)
 	PgPreparedStatement *ps;
 	PktBuf *buf;
 	int diff;
+	bool unavailable = false;
 
 	Assert(server);
 
@@ -525,7 +603,7 @@ bool handle_bind_command(PgSocket *client, PktHdr *pkt)
 		return false;
 	ps = client_ps->ps;
 
-	if (!ensure_statement_is_prepared_on_server(server, ps))
+	if (!ensure_statement_is_prepared_on_server(server, ps, &unavailable))
 		goto oom;
 
 	slog_debug(client, "handle_bind_command: mapped statement '%s' (query '%s') to '%s'",
@@ -536,7 +614,7 @@ bool handle_bind_command(PgSocket *client, PktHdr *pkt)
 	 * Track the Bind command that we're going send to server and forward
 	 * the response to the client, because they expect one.
 	 */
-	if (!add_outstanding_request(client, PqMsg_Bind, RA_FORWARD))
+	if (!add_statement_request(client, PqMsg_Bind, ps, unavailable))
 		goto oom;
 
 	/*
@@ -617,6 +695,7 @@ bool handle_describe_command(PgSocket *client, PktHdr *pkt)
 	PgClientPreparedStatement *client_ps = NULL;
 	PgPreparedStatement *ps;
 	bool res;
+	bool unavailable = false;
 
 	Assert(server);
 
@@ -628,7 +707,7 @@ bool handle_describe_command(PgSocket *client, PktHdr *pkt)
 		return false;
 	ps = client_ps->ps;
 
-	if (!ensure_statement_is_prepared_on_server(server, ps))
+	if (!ensure_statement_is_prepared_on_server(server, ps, &unavailable))
 		goto oom;
 
 	slog_debug(client, "handle_describe_command: mapped statement '%s' (query '%s') to '%s'",
@@ -638,7 +717,7 @@ bool handle_describe_command(PgSocket *client, PktHdr *pkt)
 	 * Track the Describe command that we send to server and forward the
 	 * response to the client, because they expect one.
 	 */
-	if (!add_outstanding_request(client, PqMsg_Describe, RA_FORWARD))
+	if (!add_statement_request(client, PqMsg_Describe, ps, unavailable))
 		goto oom;
 
 	skip_possibly_completely_buffered_packet(client, pkt);
@@ -694,10 +773,7 @@ bool handle_close_statement_command(PgSocket *client, PktHdr *pkt, PgClosePacket
 	if (client_ps) {
 		slog_noise(client, "handle_close_command: removed '%s' from cached prepared statements, items remaining %u", close_packet->name, HASH_COUNT(client->client_prepared_statements));
 		HASH_DEL(client->client_prepared_statements, client_ps);
-		if (--client_ps->ps->use_count == 0) {
-			HASH_DEL(prepared_statements, client_ps->ps);
-			free(client_ps->ps);
-		}
+		unref_prepared_statement(client_ps->ps);
 		free(client_ps);
 	}
 	/* Do not forward packet to server */
@@ -724,10 +800,7 @@ void free_client_prepared_statements(PgSocket *client)
 
 	HASH_ITER(hh, client->client_prepared_statements, client_ps, tmp) {
 		HASH_DEL(client->client_prepared_statements, client_ps);
-		if (--client_ps->ps->use_count == 0) {
-			HASH_DEL(prepared_statements, client_ps->ps);
-			free(client_ps->ps);
-		}
+		unref_prepared_statement(client_ps->ps);
 		free(client_ps);
 	}
 
@@ -749,4 +822,95 @@ void free_server_prepared_statements(PgSocket *server)
 
 	free(server->server_prepared_statements);
 	server->server_prepared_statements = NULL;
+}
+
+/*
+ * Inspect an ErrorResponse that was sent by the server, to see if it tells us
+ * something about the prepared statements that we track.
+ *
+ * If the server rejected a Bind or Describe because the result type of the
+ * prepared statement changed (e.g. due to an ALTER TABLE), then we mark the
+ * statement as stale. PostgreSQL will never accept that statement again, since
+ * its result type is fixed when the client prepares it. And the clients that
+ * share the statement cannot be told about the new result type in a way that
+ * the protocol supports. So all of them get an error, just like they would
+ * when connected to PostgreSQL directly. And new Parse messages with the same
+ * query text create a new statement instead of getting this stale one.
+ *
+ * If the request that failed was one for a stale statement that is not
+ * prepared on the server (see ensure_statement_is_prepared_on_server), then
+ * *replace_error is set to true. The caller should then not forward the
+ * "prepared statement does not exist" error that the server sent, but
+ * queue_stale_statement_error() instead.
+ *
+ * Note: the error message is only recognized if the server sends it in
+ * English, because PostgreSQL does not use a unique SQLSTATE for it.
+ *
+ * Returns false if the packet is not completely buffered yet, in that case
+ * this should be called again once more data is available.
+ */
+bool inspect_prepared_statement_error(PgSocket *server, PktHdr *pkt, bool *replace_error)
+{
+	OutstandingRequest *request;
+	PgServerPreparedStatement *server_ps = NULL;
+	struct List *el;
+	PktHdr errpkt;
+	const char *level, *msg, *sqlstate;
+
+	*replace_error = false;
+
+	/*
+	 * The server responds in order, so the failed request is the first one
+	 * in the queue.
+	 */
+	el = statlist_first(&server->outstanding_requests);
+	if (!el)
+		return true;
+	request = container_of(el, OutstandingRequest, node);
+	if (request->ps_query_id == 0)
+		return true;
+	Assert(request->type == PqMsg_Bind || request->type == PqMsg_Describe);
+
+	if (incomplete_pkt(pkt)) {
+		/*
+		 * The errors that we're interested in are small. So we don't
+		 * wait for errors that wouldn't even fit in our buffer.
+		 */
+		return pkt->len > (unsigned) cf_sbuf_len;
+	}
+
+	/* Parse a copy, so the packet is still unread when it gets forwarded */
+	errpkt = *pkt;
+	parse_server_error(&errpkt, &level, &msg, &sqlstate);
+	if (!msg || !sqlstate)
+		return true;
+
+	if (request->stale_ps) {
+		if (strcmp(sqlstate, UNKNOWN_STMT_SQLSTATE) == 0)
+			*replace_error = true;
+		return true;
+	}
+
+	if (strcmp(sqlstate, STALE_STMT_SQLSTATE) != 0 || strcmp(msg, STALE_STMT_MESSAGE) != 0)
+		return true;
+
+	HASH_FIND_UINT64(server->server_prepared_statements, &request->ps_query_id, server_ps);
+	if (server_ps)
+		mark_prepared_statement_stale(server, server_ps->ps);
+	return true;
+}
+
+/*
+ * Queue the error that PostgreSQL gives when the result type of a prepared
+ * statement changed. This replaces the error of the server for a request on a
+ * stale statement, see inspect_prepared_statement_error.
+ */
+bool queue_stale_statement_error(PgSocket *server, PgSocket *client)
+{
+	bool res;
+
+	QUEUE_wrap(512, pktbuf_write_generic, res, server, client,
+		   PqMsg_ErrorResponse, "cscscscsc",
+		   'S', "ERROR", 'V', "ERROR", 'C', STALE_STMT_SQLSTATE, 'M', STALE_STMT_MESSAGE, 0);
+	return res;
 }

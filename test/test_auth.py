@@ -370,6 +370,13 @@ def test_password_client(bouncer):
         psycopg.OperationalError, match="password authentication failed"
     ):
         bouncer.test(user="longpass", password="X" + LONG_PASSWORD)
+    # too long password against a stored SCRAM secret must be rejected
+    # before it is fed into the SCRAM password hashing
+    with pytest.raises(
+        psycopg.OperationalError, match="password authentication failed"
+    ):
+        bouncer.test(user="scramuser1", password="X" + LONG_PASSWORD)
+    bouncer.test(user="scramuser1", password="foo")
 
 
 @pytest.mark.md5

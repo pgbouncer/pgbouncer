@@ -1431,6 +1431,19 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 					return false;
 				}
 
+				/*
+				 * A password longer than MAX_PASSWORD can never be
+				 * correct: it would not fit in a PgCredentials and
+				 * PostgreSQL refuses to accept it. Reject it before
+				 * any of the password checks below get to see it,
+				 * so that none of them has to cope with an input
+				 * as large as max_packet_size allows.
+				 */
+				if (strlen(passwd) >= MAX_PASSWORD) {
+					disconnect_client(client, true, "password authentication failed");
+					return false;
+				}
+
 				if (client->client_auth_type == AUTH_TYPE_LDAP) {
 					if (!sbuf_pause(&client->sbuf)) {
 						disconnect_client(client, true, "pause failed");

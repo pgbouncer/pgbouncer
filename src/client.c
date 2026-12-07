@@ -552,9 +552,13 @@ bool set_pool(PgSocket *client, const char *dbname, const char *username)
 	/* avoid dealing with invalid data below, and give an
 	 * appropriate error message */
 	if (strlen(username) >= MAX_USERNAME) {
-		disconnect_client(client, true, "username too long");
+		/*
+		 * log before disconnecting: dbname and username point
+		 * into the startup packet, which disconnect_client() frees
+		 */
 		if (cf_log_connections)
 			slog_info(client, "login failed: db=%s user=%s", dbname, username);
+		disconnect_client(client, true, "username too long");
 		return false;
 	}
 

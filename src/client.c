@@ -164,7 +164,7 @@ bool sending_auth_query(PgSocket *client)
 	return client->wait_for_user_conn || client->wait_for_user;
 }
 
-static void start_auth_query(PgSocket *client, const char *username)
+static void start_auth_query(PgSocket *client, const char *username, PgCredentials *auth_user_credentials)
 {
 	int res;
 	PktBuf *buf;
@@ -174,7 +174,7 @@ static void start_auth_query(PgSocket *client, const char *username)
 	PgDatabase *auth_db = prepare_auth_database(client);
 	if (!auth_db)
 		return;
-	client->pool = get_pool(auth_db, client->db->auth_user_credentials);
+	client->pool = get_pool(auth_db, auth_user_credentials);
 	if (!client->pool) {
 		disconnect_client(client, true, "no memory for authentication pool");
 		return;
@@ -620,26 +620,29 @@ bool set_pool(PgSocket *client, const char *dbname, const char *username)
 
 		if (!client->login_user_credentials || client->login_user_credentials->dynamic_passwd) {
 			PgGlobalUser *global_user;
+			PgCredentials *auth_user_credentials = client->db->auth_user_credentials;
 			/*
 			 * If the login user specified by the client
 			 * does not exist or if it has no entry in auth_file,
 			 * check if an auth_user is set and if so, send off
 			 * an auth_query.  If no auth_user is set for the db,
 			 * see if the global auth_user is set and use that.
+			 * The global auth_user is resolved per login so that
+			 * config changes take effect on existing databases.
 			 */
-			if (!client->db->auth_user_credentials && cf_auth_user) {
-				client->db->auth_user_credentials = find_or_add_new_global_credentials(cf_auth_user, "");
-				if (client->db->auth_user_credentials == NULL) {
+			if (!auth_user_credentials && cf_auth_user) {
+				auth_user_credentials = find_or_add_new_global_credentials(cf_auth_user, "");
+				if (auth_user_credentials == NULL) {
 					slog_error(client, "set_pool(): failed to allocate a new global credentials");
 					disconnect_client(client, true, "bouncer resources exhaustion");
 					return false;
 				}
 			}
-			if (client->db->auth_user_credentials) {
+			if (auth_user_credentials) {
 				if (client->db->fake) {
 					slog_debug(client, "not running auth_query because database is fake");
 				} else {
-					start_auth_query(client, username);
+					start_auth_query(client, username, auth_user_credentials);
 					return false;
 				}
 			}

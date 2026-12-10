@@ -5,7 +5,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from .utils import Bouncer, capture, run
+from .utils import WINDOWS, Bouncer, capture, run
 
 
 def test_parameter_status(bouncer):
@@ -500,6 +500,7 @@ def test_show_config_alpha_order(bouncer):
     assert sorted(config_keys) == config_keys
 
 
+@pytest.mark.skipif("WINDOWS", reason="unix_socket_mode does not exist on Windows")
 async def test_show_config_unix_socket_mode_is_octal(bouncer):
     """
     unix_socket_mode is written in octal, so SHOW CONFIG must show the value

@@ -213,6 +213,7 @@ int cf_scram_iterations;
 static bool set_defer_accept(struct CfValue *cv, const char *val);
 #define DEFER_OPS {set_defer_accept, cf_get_int}
 
+#ifndef WIN32
 /*
  * File modes are written in octal in the config file, so show them that way
  * too.  Parsing is the same as for any integer: a leading 0 means octal.
@@ -225,6 +226,7 @@ static const char *get_file_mode(struct CfValue *cv)
 	return cv->buf;
 }
 #define FILE_MODE_OPS {cf_set_int, get_file_mode}
+#endif
 
 static const struct CfLookup auth_type_map[] = {
 	{ "any", AUTH_TYPE_ANY },

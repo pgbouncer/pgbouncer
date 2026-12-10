@@ -633,6 +633,14 @@ PgDatabase *find_peer(int peer_id)
 	return NULL;
 }
 
+/* move an auto-database from the idle list back to the active list */
+void activate_autodatabase(PgDatabase *db)
+{
+	db->inactive_time = 0;
+	statlist_remove(&autodatabase_idle_list, &db->head);
+	put_in_order(&db->head, &database_list, cmp_database);
+}
+
 /* find an existing database */
 PgDatabase *find_database(const char *name)
 {
@@ -647,9 +655,7 @@ PgDatabase *find_database(const char *name)
 	statlist_for_each_safe(item, &autodatabase_idle_list, tmp) {
 		db = container_of(item, PgDatabase, head);
 		if (strcmp(db->name, name) == 0) {
-			db->inactive_time = 0;
-			statlist_remove(&autodatabase_idle_list, &db->head);
-			put_in_order(&db->head, &database_list, cmp_database);
+			activate_autodatabase(db);
 			return db;
 		}
 	}

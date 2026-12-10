@@ -748,9 +748,15 @@ static void do_full_maint(evutil_socket_t sock, short flags, void *arg)
 		pool_client_maint(pool);
 
 		/* is autodb active? */
-		if (pool->db->db_auto && pool->db->inactive_time == 0) {
-			if (pool_client_count(pool) > 0 || pool_server_count(pool) > 0)
-				pool->db->active_stamp = seq;
+		if (pool->db->db_auto && (pool_client_count(pool) > 0 || pool_server_count(pool) > 0)) {
+			/*
+			 * A client that is still logging in is not counted, so a run
+			 * during the only client's login moves the database to the
+			 * idle list.  Move it back once it is used.
+			 */
+			if (pool->db->inactive_time)
+				activate_autodatabase(pool->db);
+			pool->db->active_stamp = seq;
 		}
 	}
 

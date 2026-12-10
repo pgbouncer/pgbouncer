@@ -498,3 +498,23 @@ def test_show_config_alpha_order(bouncer):
     config = bouncer.admin("SHOW CONFIG", row_factory=dict_row)
     config_keys = [i["key"] for i in config]
     assert sorted(config_keys) == config_keys
+
+
+async def test_show_config_unix_socket_mode_is_octal(bouncer):
+    """
+    unix_socket_mode is written in octal, so SHOW CONFIG must show the value
+    in octal too, the same way it shows the default.
+    """
+    config = bouncer.admin("SHOW CONFIG", row_factory=dict_row)
+    row = next(i for i in config if i["key"] == "unix_socket_mode")
+    assert row["value"] == "0777"
+    assert row["default"] == "0777"
+
+    # unix_socket_mode is CF_NO_RELOAD, so it needs a restart.
+    bouncer.write_ini("unix_socket_mode = 0770")
+    await bouncer.restart()
+
+    config = bouncer.admin("SHOW CONFIG", row_factory=dict_row)
+    row = next(i for i in config if i["key"] == "unix_socket_mode")
+    assert row["value"] == "0770"
+    assert row["default"] == "0777"

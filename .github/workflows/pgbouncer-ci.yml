@@ -345,11 +345,19 @@ jobs:
         run: |
           apk add --no-cache build-base c-ares-dev git iptables libevent-dev meson ninja openldap openldap-clients openldap-dev openssl openssl-dev pkgconf postgresql postgresql-contrib python3 py3-pip socat sudo wget
       - name: Checkout
+        # The token is needed when the repository is private. It is
+        # passed with -c rather than stored in .git/config, so the
+        # build and test steps can't read it. GitHub only accepts it
+        # with basic authentication, the same way actions/checkout
+        # sends it.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config --global --add safe.directory "$PWD"
           git init -q .
           git remote add origin "https://github.com/$GITHUB_REPOSITORY"
-          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --depth 1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
       - name: Build and test
         run: |

@@ -671,7 +671,27 @@ typedef struct OutstandingRequest {
 	PgServerPreparedStatement *server_ps;
 
 	uint64_t server_ps_query_id;
+
+	/*
+	 * For Bind and Describe requests that use a tracked prepared statement:
+	 * that statement. The request holds a reference to it (use_count), so it
+	 * is still available when the server responds with an error, even if the
+	 * statement was removed from the global cache in the meantime.
+	 */
+	PgPreparedStatement *ps;
+
+	/*
+	 * Set when the statement is stale and not (or no longer) prepared on the
+	 * server. We still forward the request, so the server fails it and
+	 * discards the rest of the pipeline up to the next Sync like it does for
+	 * any error. The "prepared statement does not exist" error that the
+	 * server sends is then replaced with the error that made the statement
+	 * stale.
+	 */
+	bool stale_ps;
 } OutstandingRequest;
+
+void release_request_prepared_statement(OutstandingRequest *request);
 
 enum ReplicationType {
 	REPLICATION_NONE = 0,

@@ -715,3 +715,192 @@ def test_prepared_statement_counters(bouncer):
     assert p0_stats["total_server_parse_count"] == 2
     # 2 executions with prepare=True + 3 re-use executions
     assert p0_stats["total_bind_count"] == 5
+
+
+STALE_STATEMENT_MESSAGE = b"cached plan must not change result type"
+
+
+def assert_stale_statement_error(result):
+    assert result.status == pq.ExecStatus.FATAL_ERROR
+    assert result.error_field(pq.DiagnosticField.SQLSTATE) == b"0A000"
+    assert STALE_STATEMENT_MESSAGE in result.error_message
+
+
+def server_statement_count(conn):
+    result = conn.pgconn.exec_(b"SELECT count(*) FROM pg_prepared_statements")
+    assert result.status == pq.ExecStatus.TUPLES_OK
+    return int(result.get_value(0, 0))
+
+
+@pytest.fixture
+def stale_table(pg, bouncer):
+    """A table with one column, which tests alter to make statements stale"""
+    bouncer.admin("set pool_mode=transaction")
+    pg.sql("DROP TABLE IF EXISTS stale_stmt_table", dbname="p0")
+    pg.sql("CREATE TABLE stale_stmt_table AS SELECT 1 AS a", dbname="p0")
+    pg.sql("GRANT ALL ON TABLE stale_stmt_table TO PUBLIC", dbname="p0")
+    yield b"SELECT * FROM stale_stmt_table"
+    pg.sql("DROP TABLE IF EXISTS stale_stmt_table", dbname="p0")
+
+
+def test_stale_prepared_statement_is_not_reused(bouncer, pg, stale_table):
+    """
+    When the result type of a prepared statement changes, PostgreSQL throws an
+    error for every execution of that statement on that server connection.
+    PgBouncer should make sure that this is the same as when clients are
+    connected to PostgreSQL directly: Clients that prepare the statement again
+    (whether the same or a new client) don't get the stale statement, but get a
+    new one.
+    """
+    with bouncer.conn() as conn1, bouncer.conn() as conn2:
+        assert (
+            conn1.pgconn.prepare(b"s1", stale_table).status == pq.ExecStatus.COMMAND_OK
+        )
+        result = conn1.pgconn.exec_prepared(b"s1", ())
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.nfields == 1
+
+        pg.sql("ALTER TABLE stale_stmt_table ADD COLUMN b int DEFAULT 2", dbname="p0")
+
+        # The server notices that the statement became stale
+        assert_stale_statement_error(conn1.pgconn.exec_prepared(b"s1", ()))
+
+        # A different client that prepares the same query does not get the stale
+        # statement
+        assert (
+            conn2.pgconn.prepare(b"s2", stale_table).status == pq.ExecStatus.COMMAND_OK
+        )
+        result = conn2.pgconn.exec_prepared(b"s2", ())
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.nfields == 2
+
+        # And neither does the first client when it prepares again (this is what
+        # clients such as asyncpg do after they get the above error).
+        assert (
+            conn1.pgconn.prepare(b"s1b", stale_table).status == pq.ExecStatus.COMMAND_OK
+        )
+        result = conn1.pgconn.exec_prepared(b"s1b", ())
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.nfields == 2
+
+        # The statements that the clients prepared are tracked on the server:
+        # the stale one, and the new one that is shared by both clients.
+        assert server_statement_count(conn2) == 2
+
+        # The stale statement keeps failing for clients that still use it, like
+        # it would in PostgreSQL. Using it also closes it on the server.
+        assert_stale_statement_error(conn1.pgconn.exec_prepared(b"s1", ()))
+        assert server_statement_count(conn2) == 1
+
+        # Closing the stale statement works as usual
+        result = conn1.pgconn.exec_(b"SELECT 1")
+        assert result.status == pq.ExecStatus.TUPLES_OK
+
+
+def test_stale_prepared_statement_not_prepared_on_server(bouncer, pg, stale_table):
+    """
+    A stale statement is not quietly prepared on a server connection that does
+    not have it yet. Because the new result type is not what the client expects,
+    the client should get an error that makes it prepare the statement again.
+    """
+    with bouncer.conn() as conn:
+        assert (
+            conn.pgconn.prepare(b"s1", stale_table).status == pq.ExecStatus.COMMAND_OK
+        )
+        assert conn.pgconn.exec_prepared(b"s1", ()).nfields == 1
+
+        pg.sql("ALTER TABLE stale_stmt_table ADD COLUMN b int DEFAULT 2", dbname="p0")
+        assert_stale_statement_error(conn.pgconn.exec_prepared(b"s1", ()))
+
+        # Make sure that all server connections are new
+        bouncer.admin("RECONNECT")
+
+        # Bind
+        assert_stale_statement_error(conn.pgconn.exec_prepared(b"s1", ()))
+        # Describe
+        assert_stale_statement_error(conn.pgconn.describe_prepared(b"s1"))
+        # The statement was not prepared on the server
+        assert server_statement_count(conn) == 0
+
+        # The connection is still usable, and can prepare the statement again
+        assert (
+            conn.pgconn.prepare(b"s2", stale_table).status == pq.ExecStatus.COMMAND_OK
+        )
+        result = conn.pgconn.exec_prepared(b"s2", ())
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.nfields == 2
+
+
+def test_stale_prepared_statement_unrelated_statements(bouncer, pg, stale_table):
+    """
+    Statements that don't change their result type don't become stale when
+    other statements do.
+    """
+    unchanged = b"SELECT a FROM stale_stmt_table"
+    with bouncer.conn() as conn:
+        assert (
+            conn.pgconn.prepare(b"stale", stale_table).status
+            == pq.ExecStatus.COMMAND_OK
+        )
+        assert (
+            conn.pgconn.prepare(b"fine", unchanged).status == pq.ExecStatus.COMMAND_OK
+        )
+        assert conn.pgconn.exec_prepared(b"stale", ()).nfields == 1
+        assert conn.pgconn.exec_prepared(b"fine", ()).nfields == 1
+
+        pg.sql("ALTER TABLE stale_stmt_table ADD COLUMN b int DEFAULT 2", dbname="p0")
+
+        assert_stale_statement_error(conn.pgconn.exec_prepared(b"stale", ()))
+        bouncer.admin("RECONNECT")
+        assert_stale_statement_error(conn.pgconn.exec_prepared(b"stale", ()))
+
+        # Unchanged statements are prepared on the new server connections like
+        # normal
+        result = conn.pgconn.exec_prepared(b"fine", ())
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.nfields == 1
+
+
+@pytest.mark.skipif("not LIBPQ_SUPPORTS_PIPELINING")
+def test_stale_prepared_statement_pipeline(bouncer, pg, stale_table):
+    """
+    The error for a stale statement that is not prepared on the server must
+    behave like any other error in a pipeline: the commands after it are
+    skipped until the next Sync, and then the connection can be used again.
+    """
+    with bouncer.conn() as conn:
+        assert (
+            conn.pgconn.prepare(b"s1", stale_table).status == pq.ExecStatus.COMMAND_OK
+        )
+        assert conn.pgconn.exec_prepared(b"s1", ()).nfields == 1
+        pg.sql("ALTER TABLE stale_stmt_table ADD COLUMN b int DEFAULT 2", dbname="p0")
+        assert_stale_statement_error(conn.pgconn.exec_prepared(b"s1", ()))
+        bouncer.admin("RECONNECT")
+
+        conn.pgconn.enter_pipeline_mode()
+        conn.pgconn.send_query_params(b"SELECT 1", None)
+        conn.pgconn.send_query_prepared(b"s1", None)
+        conn.pgconn.send_query_params(b"SELECT 2", None)
+        conn.pgconn.pipeline_sync()
+        conn.pgconn.send_query_params(b"SELECT 3", None)
+        conn.pgconn.pipeline_sync()
+
+        result = conn.pgconn.get_result()
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.get_value(0, 0) == b"1"
+        assert conn.pgconn.get_result() is None
+
+        assert_stale_statement_error(conn.pgconn.get_result())
+        assert conn.pgconn.get_result() is None
+
+        assert conn.pgconn.get_result().status == pq.ExecStatus.PIPELINE_ABORTED
+        assert conn.pgconn.get_result() is None
+
+        assert conn.pgconn.get_result().status == pq.ExecStatus.PIPELINE_SYNC
+
+        result = conn.pgconn.get_result()
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        assert result.get_value(0, 0) == b"3"
+        assert conn.pgconn.get_result() is None
+        assert conn.pgconn.get_result().status == pq.ExecStatus.PIPELINE_SYNC
+        conn.pgconn.exit_pipeline_mode()

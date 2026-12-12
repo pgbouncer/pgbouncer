@@ -621,6 +621,18 @@ def _read_message(stream):
     return message_type, stream.read(message_length - 4)
 
 
+def _message(message_type, payload):
+    return message_type + struct.pack("!I", len(payload) + 4) + payload
+
+
+def _read_until_ready(stream):
+    while True:
+        message_type, message = _read_message(stream)
+        assert message_type != b"E", message.decode(errors="replace")
+        if message_type == b"Z":
+            return
+
+
 @pytest.mark.parametrize("database", [b"p0", b"nonexistent_db"])
 def test_second_startup_message_rejected(bouncer, database):
     # An unknown database doesn't get a pool, which used to let a second
@@ -638,6 +650,37 @@ def test_second_startup_message_rejected(bouncer, database):
                 message_type, message = _read_message(stream)
             assert message_type == b"E"
             assert b"client re-sent startup pkt" in message
+
+
+def test_auto_database_kept_while_in_use(bouncer):
+    with bouncer.ini_path.open() as f:
+        original = f.read()
+    with bouncer.ini_path.open("w") as f:
+        # uncomment the auto-database line
+        f.write(re.sub(r"^;\*", "*", original, flags=re.MULTILINE))
+    bouncer.admin("reload")
+    bouncer.admin("set auth_type = plain")
+    bouncer.admin("set autodb_idle_timeout = 2")
+
+    with socket.create_connection((bouncer.host, bouncer.port)) as sock:
+        # p7 has no [databases] entry, so this login creates an auto-database.
+        sock.sendall(_startup_packet(b"puser1", b"p7"))
+        with sock.makefile("rb") as stream:
+            assert _read_message(stream) == (b"R", struct.pack("!I", 3))
+
+            # Answer the password request only after a maintenance run (every
+            # 1/3 s) has seen the auto-database with neither a logged-in client
+            # nor a server connection.
+            time.sleep(1)
+            sock.sendall(_message(b"p", b"foo\0"))
+            _read_until_ready(stream)
+
+            # Keep using the connection for longer than autodb_idle_timeout.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                sock.sendall(_message(b"Q", b"SELECT 1\0"))
+                _read_until_ready(stream)
+                time.sleep(0.1)
 
 
 def test_protocol_extension_negotiation(bouncer):

@@ -1190,6 +1190,65 @@ def test_auth_user_at_db_level_trust_auth_without_auth_file_reload(bouncer) -> N
         cur.execute("select 1")
 
 
+@pytest.mark.parametrize("how", ["reload", "set"])
+def test_auth_user_change_applies_to_existing_database(bouncer, how) -> None:
+    """
+    A changed global auth_user is used by wildcard databases that already ran
+    an auth_query with the previous value, while explicit per-database
+    auth_user= entries keep precedence.
+    """
+    config = f"""
+        [databases]
+        * = host={bouncer.pg.host} port={bouncer.pg.port}
+        explicit_auth_db = host={bouncer.pg.host} port={bouncer.pg.port} dbname=p7 auth_user=pswcheck
+
+        [pgbouncer]
+        listen_addr = {bouncer.host}
+        listen_port = {bouncer.port}
+        auth_type = trust
+        auth_user = pswcheck
+        admin_users = pgbouncer
+        logfile = {bouncer.log_path}
+        auth_file = {bouncer.auth_path}
+    """
+
+    def auth_pools():
+        return {(row[0], row[1]) for row in bouncer.admin("show pools")}
+
+    def set_global_auth_user(user: str) -> None:
+        if how == "reload":
+            bouncer.write_ini(f"auth_user = {user}")
+            bouncer.admin("reload")
+        else:
+            bouncer.admin(f"set auth_user='{user}'")
+
+    with bouncer.run_with_config(config):
+        bouncer.test(dbname="postgres", user="someuser")
+        bouncer.test(dbname="explicit_auth_db", user="someuser")
+        pools = auth_pools()
+        assert ("postgres", "pswcheck") in pools
+        assert ("explicit_auth_db", "pswcheck") in pools
+
+        set_global_auth_user("pswcheck_not_in_auth_file")
+        bouncer.test(dbname="postgres", user="someuser")
+        bouncer.test(dbname="explicit_auth_db", user="someuser")
+        pools = auth_pools()
+        assert ("postgres", "pswcheck_not_in_auth_file") in pools
+        assert ("explicit_auth_db", "pswcheck_not_in_auth_file") not in pools
+
+        set_global_auth_user("no_such_auth_user")
+        with pytest.raises(
+            psycopg.OperationalError,
+            match='role "no_such_auth_user" does not exist',
+        ):
+            bouncer.test(dbname="postgres", user="someuser")
+        bouncer.test(dbname="explicit_auth_db", user="someuser")
+        assert ("explicit_auth_db", "no_such_auth_user") not in auth_pools()
+
+        set_global_auth_user("pswcheck")
+        bouncer.test(dbname="postgres", user="someuser")
+
+
 def test_auth_user_with_same_forced_user(bouncer):
     """
     Check that the pgbouncer correctly handles multiple credentials with the

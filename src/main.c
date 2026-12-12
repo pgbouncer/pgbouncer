@@ -213,6 +213,21 @@ int cf_scram_iterations;
 static bool set_defer_accept(struct CfValue *cv, const char *val);
 #define DEFER_OPS {set_defer_accept, cf_get_int}
 
+#ifndef WIN32
+/*
+ * File modes are written in octal in the config file, so show them that way
+ * too.  Parsing is the same as for any integer: a leading 0 means octal.
+ */
+static const char *get_file_mode(struct CfValue *cv)
+{
+	int *p = cv->value_p;
+
+	snprintf(cv->buf, cv->buflen, "%04o", *p);
+	return cv->buf;
+}
+#define FILE_MODE_OPS {cf_set_int, get_file_mode}
+#endif
+
 static const struct CfLookup auth_type_map[] = {
 	{ "any", AUTH_TYPE_ANY },
 	{ "trust", AUTH_TYPE_TRUST },
@@ -357,7 +372,7 @@ static const struct CfKey bouncer_params [] = {
 	CF_ABS("unix_socket_dir", CF_STR, cf_unix_socket_dir, CF_NO_RELOAD, DEFAULT_UNIX_SOCKET_DIR),
 #ifndef WIN32
 	CF_ABS("unix_socket_group", CF_STR, cf_unix_socket_group, CF_NO_RELOAD, ""),
-	CF_ABS("unix_socket_mode", CF_INT, cf_unix_socket_mode, CF_NO_RELOAD, "0777"),
+	CF_ABS("unix_socket_mode", FILE_MODE_OPS, cf_unix_socket_mode, CF_NO_RELOAD, "0777"),
 #endif
 #ifndef WIN32
 	CF_ABS("user", CF_STR, global_username, CF_NO_RELOAD, NULL),

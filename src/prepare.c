@@ -96,6 +96,19 @@ static PgClientPreparedStatement *create_client_prepared_statement(char const *n
 }
 
 /*
+ * Frees a PgClientPreparedStatement and releases its reference on the
+ * PgPreparedStatement.  It must not be linked into a client's hash.
+ */
+static void free_client_prepared_statement(PgClientPreparedStatement *client_ps)
+{
+	if (--client_ps->ps->use_count == 0) {
+		HASH_DEL(prepared_statements, client_ps->ps);
+		free(client_ps->ps);
+	}
+	free(client_ps);
+}
+
+/*
  * Creates a PgServerPreparedStatement from a PgPreparedStatement. The
  * PgClientPreparedStatement can be stored inside the server its prepared
  * statement hashmap.
@@ -225,6 +238,9 @@ bool add_prepared_statement(PgSocket *server, PgServerPreparedStatement *server_
  *
  * NOTE: Before calling this a matching outstanding request should have been
  * added to the server its queue.
+ *
+ * This takes ownership of server_ps, even on failure: it is freed here if it
+ * cannot be added to the server its hash, and owned by that hash otherwise.
  */
 static bool register_prepared_statement(PgSocket *client, PgSocket *server, PgServerPreparedStatement *server_ps)
 {
@@ -246,8 +262,10 @@ static bool register_prepared_statement(PgSocket *client, PgSocket *server, PgSe
 	Assert(outstanding_request->server_ps_query_id == 0);
 	outstanding_request->server_ps_query_id = server_ps->ps->query_id;
 
-	if (!add_prepared_statement(server, server_ps))
+	if (!add_prepared_statement(server, server_ps)) {
+		free_server_prepared_statement(server_ps);
 		return false;
+	}
 	slog_noise(server, "prepared statement " PREPARED_STMT_NAME_FORMAT " added to server cache, %d cached items",
 		   server_ps->ps->query_id,
 		   HASH_COUNT(server->server_prepared_statements));
@@ -339,13 +357,20 @@ bool handle_parse_command(PgSocket *client, PktHdr *pkt)
 
 	/* Register statement on client */
 	client_ps = create_client_prepared_statement(pp.name, ps);
-	if (client_ps == NULL)
+	if (client_ps == NULL) {
+		if (ps->use_count == 0) {
+			HASH_DEL(prepared_statements, ps);
+			free(ps);
+		}
 		goto oom;
+	}
 	HASH_ADD_STR(client->client_prepared_statements, stmt_name, client_ps);
 	if (uthash_alloc_failed) {
 		uthash_alloc_failed = false;
+		free_client_prepared_statement(client_ps);
 		goto oom;
 	}
+	/* From here on client_ps is owned by the client's hash */
 
 	if (found) {
 		/* Such query was already prepared */
@@ -387,6 +412,7 @@ bool handle_parse_command(PgSocket *client, PktHdr *pkt)
 	server_ps = create_server_prepared_statement(ps);
 	if (!server_ps)
 		goto oom;
+	/* register_prepared_statement takes ownership of server_ps */
 	if (!register_prepared_statement(client, server, server_ps))
 		goto oom;
 
@@ -395,15 +421,15 @@ success:
 	return true;
 
 oom:
-	free(client_ps);
-	free_server_prepared_statement(server_ps);
-	disconnect_client(client, true, "out of memory");
 	/*
-	 * We also disconnect the server, because we probably messed with its state
-	 * at this prepared statement state at this point. And rolling that back is
-	 * hard.
+	 * Any prepared statements that were already added to the client or server
+	 * hashes are freed when the connections are freed.
+	 *
+	 * We disconnect the server, because we probably messed with its prepared
+	 * statement state at this point, and rolling that back is hard.  This
+	 * also disconnects the linked client.
 	 */
-	disconnect_server(client->link, true, "out of memory");
+	disconnect_server(server, true, "out of memory");
 	return false;
 }
 
@@ -486,10 +512,9 @@ static bool ensure_statement_is_prepared_on_server(PgSocket *server, PgPreparedS
 	server_ps = create_server_prepared_statement(ps);
 	if (!server_ps)
 		return false;
-	if (!register_prepared_statement(client, server, server_ps)) {
-		free_server_prepared_statement(server_ps);
+	/* register_prepared_statement takes ownership of server_ps */
+	if (!register_prepared_statement(client, server, server_ps))
 		return false;
-	}
 
 	return true;
 }
@@ -592,13 +617,12 @@ bool handle_bind_command(PgSocket *client, PktHdr *pkt)
 	return true;
 
 oom:
-	disconnect_client(client, true, "out of memory");
 	/*
-	 * We also disconnect the server, because we probably messed with its state
-	 * at this prepared statement state at this point. And rolling that back is
-	 * hard.
+	 * We disconnect the server, because we probably messed with its prepared
+	 * statement state at this point, and rolling that back is hard.  This
+	 * also disconnects the linked client.
 	 */
-	disconnect_server(client->link, true, "out of memory");
+	disconnect_server(server, true, "out of memory");
 	return false;
 }
 
@@ -645,13 +669,12 @@ bool handle_describe_command(PgSocket *client, PktHdr *pkt)
 	QUEUE_DescribeStmt(res, client, server, ps->stmt_name);
 	return res;
 oom:
-	disconnect_client(client, true, "out of memory");
 	/*
-	 * We also disconnect the server, because we probably messed with its state
-	 * at this prepared statement state at this point. And rolling that back is
-	 * hard.
+	 * We disconnect the server, because we probably messed with its prepared
+	 * statement state at this point, and rolling that back is hard.  This
+	 * also disconnects the linked client.
 	 */
-	disconnect_server(client->link, true, "out of memory");
+	disconnect_server(server, true, "out of memory");
 	return false;
 }
 
@@ -694,11 +717,7 @@ bool handle_close_statement_command(PgSocket *client, PktHdr *pkt, PgClosePacket
 	if (client_ps) {
 		slog_noise(client, "handle_close_command: removed '%s' from cached prepared statements, items remaining %u", close_packet->name, HASH_COUNT(client->client_prepared_statements));
 		HASH_DEL(client->client_prepared_statements, client_ps);
-		if (--client_ps->ps->use_count == 0) {
-			HASH_DEL(prepared_statements, client_ps->ps);
-			free(client_ps->ps);
-		}
-		free(client_ps);
+		free_client_prepared_statement(client_ps);
 	}
 	/* Do not forward packet to server */
 	skip_possibly_completely_buffered_packet(client, pkt);
@@ -724,11 +743,7 @@ void free_client_prepared_statements(PgSocket *client)
 
 	HASH_ITER(hh, client->client_prepared_statements, client_ps, tmp) {
 		HASH_DEL(client->client_prepared_statements, client_ps);
-		if (--client_ps->ps->use_count == 0) {
-			HASH_DEL(prepared_statements, client_ps->ps);
-			free(client_ps->ps);
-		}
-		free(client_ps);
+		free_client_prepared_statement(client_ps);
 	}
 
 	free(client->client_prepared_statements);

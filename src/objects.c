@@ -1526,6 +1526,15 @@ void disconnect_client_sqlstate(PgSocket *client, bool notify, const char *sqlst
 				server->link = NULL;
 				client->link = NULL;
 				disconnect_server(server, true, "client disconnect before everything was sent to the server");
+			} else if (sbuf_is_sending(&client->sbuf)) {
+				/*
+				 * The server already has the start of a packet
+				 * that the client will never finish, so it
+				 * can't be given to another client.
+				 */
+				server->link = NULL;
+				client->link = NULL;
+				disconnect_server(server, true, "client disconnect in the middle of a packet");
 			} else {
 				/* retval does not matter here */
 				release_server(server);

@@ -475,6 +475,56 @@ struct PgPool {
 	bool welcome_msg_ready : 1;
 
 	uint16_t rrcounter;		/* round-robin counter */
+
+	/*
+	 * Servers whose login failed in the current round of connection
+	 * attempts, so the next attempt can go to one that has not been tried
+	 * yet. The pool only backs off for server_login_retry once every
+	 * candidate is in here. Cleared when a login succeeds, when a new round
+	 * starts after the back-off and when the pool is tagged dirty, e.g. by a
+	 * reload that changes the connect string. Connections
+	 * opened only to forward a cancel request count too, since their
+	 * failure says just as much about the server.
+	 */
+	struct FailedCandidate *failed_candidates;
+	int failed_candidate_count;
+	int failed_candidate_capacity;
+	/*
+	 * Failed attempts in the current round, duplicates included. Bounds the
+	 * round when the candidates keep changing, e.g. DNS returning different
+	 * addresses on each refresh, so it can't retry without pause forever.
+	 */
+	int round_attempt_count;
+	/*
+	 * The last error with which a server rejected a login in this round,
+	 * such as a missing database. Waiting clients are not disconnected on
+	 * such an error while other servers remain untried. If the round then
+	 * ends on a server that can't be reached at all, this is the error
+	 * those clients get, instead of waiting until a timeout without one.
+	 */
+	char *round_login_error;
+	char round_login_error_sqlstate[6];	/* empty when the server sent none */
+	/*
+	 * Copy of round_login_error for a round that ended on a server that
+	 * couldn't be reached, waiting for the janitor to disconnect the waiting
+	 * clients with it. That can't happen right where the round ends, because
+	 * disconnect_server() and launch_new_connection() run while a caller is
+	 * walking the waiting client list or is disconnecting a linked
+	 * replication client. It's a copy because a new round may start and
+	 * clear round_login_error before the janitor runs.
+	 */
+	char *pending_kill_error;
+	char pending_kill_sqlstate[6];
+};
+
+/*
+ * A server a pool failed to log in to, identified by its entry in the
+ * database's host list (NULL for the default unix socket) and the address
+ * that entry resolved to. addr has family 0 when the DNS lookup failed.
+ */
+struct FailedCandidate {
+	char *host;
+	PgAddr addr;
 };
 
 /*

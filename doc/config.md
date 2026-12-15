@@ -777,6 +777,12 @@ During the waiting interval, new clients trying to connect to the
 failing server will get an error immediately without another
 connection attempt. [seconds]
 
+When `host` contains several entries, or a host name resolves to several
+addresses, the wait only starts once a connection attempt to each of them has
+failed in a row. Until then the next host is tried immediately, so a single
+dead host does not delay connections to the remaining ones. After the wait
+all hosts are tried again in the same way.
+
 The purpose of this behavior is that clients don't unnecessarily queue
 up waiting for a server connection to become available if the server
 is not working.  However, it also means that if a server is
@@ -1422,8 +1428,9 @@ disable
 :   A new connection continues using the same host entry until a connection
     fails, after which the next host entry is chosen.
 
-It is recommended to set `server_login_retry` lower than the default to ensure
-fast retries when multiple hosts are available.
+A failed connection attempt to one host entry does not delay trying the next
+one. Only once every entry has failed in a row does `server_login_retry`
+apply, see its description for details.
 
 Default: `round-robin`
 

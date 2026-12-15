@@ -52,6 +52,11 @@ struct AATree pam_user_tree;
  */
 PgPreparedStatement *prepared_statements = NULL;
 
+static int pool_candidate_count(PgPool *pool);
+static bool pool_round_complete(PgPool *pool, const struct FailedCandidate *extra);
+static void record_failed_candidate(PgPool *pool, PgSocket *server);
+static const struct sockaddr *pick_untried_address(PgSocket *server, const struct sockaddr *sa, int *salen);
+
 /*
  * client and server objects will be pre-allocated
  * they are always in either active or free lists
@@ -1246,6 +1251,7 @@ bool release_server(PgSocket *server)
 	case SV_LOGIN:
 		pool->last_login_failed = false;
 		pool->last_connect_failed = false;
+		pool_reset_failed_candidates(pool);
 		break;
 	default:
 		fatal("bad server state: %d", server->state);
@@ -1388,9 +1394,34 @@ void disconnect_server(PgSocket *server, bool send_term, const char *reason, ...
 		 * except when sending cancel packet
 		 */
 		if (!server->ready) {
-			server->pool->last_login_failed = true;
-			server->pool->last_connect_failed = true;
-			safe_strcpy(server->pool->last_connect_failed_message, reason, sizeof(server->pool->last_connect_failed_message));
+			PgPool *pool = server->pool;
+			int candidates = pool_candidate_count(pool);
+
+			record_failed_candidate(pool, server);
+			if (!pool_round_complete(pool, NULL)) {
+				/*
+				 * There are servers we have not tried yet in this
+				 * round, so this is not a reason to back off or to
+				 * fast-fail clients. The next launch picks one of
+				 * them, the same way libpq walks its host list.
+				 */
+				slog_info(server, "login failed, %d of %d server candidates tried, trying next one",
+					  pool->failed_candidate_count, candidates);
+			} else {
+				if (candidates > 1)
+					slog_warning(server, "login failed on all %d server candidates, backing off for server_login_retry", candidates);
+				pool->last_login_failed = true;
+				pool->last_connect_failed = true;
+				/*
+				 * A login rejected by one of the servers, e.g. for a
+				 * missing database, tells clients more than that the
+				 * last server in the round was unreachable.
+				 */
+				safe_strcpy(pool->last_connect_failed_message,
+					    pool->round_login_error ? pool->round_login_error : reason,
+					    sizeof(pool->last_connect_failed_message));
+				pool_login_round_failed(pool);
+			}
 		} else
 		{
 			/*
@@ -1399,6 +1430,7 @@ void disconnect_server(PgSocket *server, bool send_term, const char *reason, ...
 			 * the server, reset last_connect_failed accordingly.
 			 */
 			server->pool->last_connect_failed = false;
+			pool_reset_failed_candidates(server->pool);
 			send_term = false;
 		}
 		if (server->replication)
@@ -1664,7 +1696,12 @@ static void dns_callback(void *arg, const struct sockaddr *sa, int salen)
 	if (!sa) {
 		disconnect_server(server, true, "server DNS lookup failed");
 		return;
-	} else if (sa->sa_family == AF_INET) {
+	}
+
+	if (sa->sa_family == AF_INET || sa->sa_family == AF_INET6)
+		sa = pick_untried_address(server, sa, &salen);
+
+	if (sa->sa_family == AF_INET) {
 		char buf[64];
 		memcpy(&sa_in, sa, sizeof(sa_in));
 		sa_in.sin_port = htons(db->port);
@@ -1688,6 +1725,252 @@ static void dns_callback(void *arg, const struct sockaddr *sa, int salen)
 	connect_server(server, sa, salen);
 }
 
+/*
+ * Split the database's host list into its entries, which point into *copy.
+ * The caller frees both *copy and *hosts. A database without host has the
+ * single entry NULL, meaning the default unix socket directory.
+ */
+static int database_hosts(PgDatabase *db, char **copy, const char ***hosts)
+{
+	int max = 1;
+	int count = 0;
+
+	if (!db->host) {
+		*copy = NULL;
+		*hosts = xmalloc(sizeof(**hosts));
+		(*hosts)[0] = NULL;
+		return 1;
+	}
+
+	for (const char *p = db->host; *p; p++)
+		if (*p == ',')
+			max++;
+	*copy = xstrdup(db->host);
+	*hosts = xmalloc(max * sizeof(**hosts));
+	for (char *host = strtok(*copy, ","); host; host = strtok(NULL, ","))
+		(*hosts)[count++] = host;
+
+	/*
+	 * A list of only commas has no entries, but callers need one to pick.
+	 * strtok() left the copy intact in that case, and connecting to it
+	 * fails with a DNS error, which is a better outcome than having no host.
+	 */
+	if (count == 0)
+		(*hosts)[count++] = *copy;
+	return count;
+}
+
+static bool failed_candidate_matches(const struct FailedCandidate *fc, const char *host, const PgAddr *addr)
+{
+	if (!strcmpeq(fc->host, host))
+		return false;
+	if (!addr)
+		return true;
+	if (pga_family(&fc->addr) != pga_family(addr))
+		return false;
+	/*
+	 * Only names resolving to several addresses have more than one server
+	 * per host entry, and those are always inet addresses. A unix socket
+	 * address doesn't even contain the directory, so the entry is all
+	 * there is to compare.
+	 */
+	if (pga_family(addr) != AF_INET && pga_family(addr) != AF_INET6)
+		return true;
+	return pga_cmp_addr(&fc->addr, addr) == 0;
+}
+
+/*
+ * Whether a login to host failed in the current round, or with addr given,
+ * a login to that address of host. extra, when given, is treated as a failure
+ * too; it is the attempt failing right now, before it is recorded.
+ */
+static bool candidate_failed(PgPool *pool, const struct FailedCandidate *extra,
+			     const char *host, const PgAddr *addr)
+{
+	if (extra && failed_candidate_matches(extra, host, addr))
+		return true;
+	for (int i = 0; i < pool->failed_candidate_count; i++) {
+		if (failed_candidate_matches(&pool->failed_candidates[i], host, addr))
+			return true;
+	}
+	return false;
+}
+
+/* Whether every server the host entry stands for failed in this round */
+static bool host_exhausted(PgPool *pool, const struct FailedCandidate *extra, const char *host)
+{
+	PgAddr no_addr;
+
+	if (!candidate_failed(pool, extra, host, NULL))
+		return false;
+
+	/* if the name didn't resolve there is no address left to try */
+	memset(&no_addr, 0, sizeof(no_addr));
+	if (candidate_failed(pool, extra, host, &no_addr))
+		return true;
+
+	/*
+	 * Literal addresses and unix sockets are not in the DNS cache, so the
+	 * failure above was their only server.
+	 */
+	if (!host)
+		return true;
+	for (const struct addrinfo *ai = adns_cached_result(adns, host); ai; ai = ai->ai_next) {
+		PgAddr addr;
+
+		pga_copy(&addr, ai->ai_addr);
+		if (!candidate_failed(pool, extra, host, &addr))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * How many servers a pool can connect to: every entry in the host list, and
+ * for names that resolve to several addresses each of those addresses.
+ */
+static int pool_candidate_count(PgPool *pool)
+{
+	char *copy;
+	const char **hosts;
+	int count = database_hosts(pool->db, &copy, &hosts);
+	int candidates = 0;
+
+	for (int i = 0; i < count; i++) {
+		int addrs = 0;
+
+		if (hosts[i]) {
+			for (const struct addrinfo *ai = adns_cached_result(adns, hosts[i]); ai; ai = ai->ai_next)
+				addrs++;
+		}
+		candidates += addrs > 1 ? addrs : 1;
+	}
+	free(hosts);
+	free(copy);
+	return candidates;
+}
+
+/*
+ * Whether the current round of connection attempts has tried every server
+ * the pool can connect to, so it's time to back off for server_login_retry.
+ */
+static bool pool_round_complete(PgPool *pool, const struct FailedCandidate *extra)
+{
+	char *copy;
+	const char **hosts;
+	int count;
+	int attempts = pool->round_attempt_count + (extra ? 1 : 0);
+	bool complete = true;
+
+	/*
+	 * When DNS keeps returning different addresses there may always be an
+	 * untried one. Twice the number of servers is plenty to try each of
+	 * them while still bounding how long we retry without any pause.
+	 */
+	if (attempts >= 2 * pool_candidate_count(pool))
+		return true;
+
+	count = database_hosts(pool->db, &copy, &hosts);
+	for (int i = 0; i < count; i++) {
+		if (!host_exhausted(pool, extra, hosts[i])) {
+			complete = false;
+			break;
+		}
+	}
+	free(hosts);
+	free(copy);
+	return complete;
+}
+
+static void record_failed_candidate(PgPool *pool, PgSocket *server)
+{
+	struct FailedCandidate *fc;
+
+	pool->round_attempt_count++;
+	if (candidate_failed(pool, NULL, server->host, &server->remote_addr))
+		return;
+
+	if (pool->failed_candidate_count == pool->failed_candidate_capacity) {
+		pool->failed_candidate_capacity = pool->failed_candidate_capacity ? pool->failed_candidate_capacity * 2 : 4;
+		pool->failed_candidates = xrealloc(pool->failed_candidates,
+						   pool->failed_candidate_capacity * sizeof(*pool->failed_candidates));
+	}
+	fc = &pool->failed_candidates[pool->failed_candidate_count++];
+	fc->host = server->host ? xstrdup(server->host) : NULL;
+	fc->addr = server->remote_addr;
+}
+
+void pool_reset_failed_candidates(PgPool *pool)
+{
+	for (int i = 0; i < pool->failed_candidate_count; i++)
+		free(pool->failed_candidates[i].host);
+	pool->failed_candidate_count = 0;
+	pool->round_attempt_count = 0;
+	free(pool->round_login_error);
+	pool->round_login_error = NULL;
+	pool->round_login_error_sqlstate[0] = '\0';
+}
+
+void database_reset_failed_candidates(PgDatabase *db)
+{
+	struct List *item;
+	PgPool *pool;
+
+	statlist_for_each(item, &pool_list) {
+		pool = container_of(item, PgPool, head);
+		if (pool->db == db)
+			pool_reset_failed_candidates(pool);
+	}
+	statlist_for_each(item, &peer_pool_list) {
+		pool = container_of(item, PgPool, head);
+		if (pool->db == db)
+			pool_reset_failed_candidates(pool);
+	}
+}
+
+/*
+ * Whether, after the login to server that is failing right now, there are
+ * still servers left to try in this round.
+ */
+bool pool_has_untried_candidates(PgSocket *server)
+{
+	struct FailedCandidate extra = {
+		.host = server->host,
+		.addr = server->remote_addr,
+	};
+
+	return !pool_round_complete(server->pool, &extra);
+}
+
+/*
+ * The DNS cache rotates through a name's addresses for all pools together.
+ * So the address it hands out can be one that already failed for this pool
+ * in this round, while another one was never tried. Pick an untried one
+ * instead, so the round covers every address before backing off.
+ */
+static const struct sockaddr *pick_untried_address(PgSocket *server, const struct sockaddr *sa, int *salen)
+{
+	PgPool *pool = server->pool;
+	PgAddr addr;
+
+	if (pool->failed_candidate_count == 0)
+		return sa;
+	pga_copy(&addr, sa);
+	if (!candidate_failed(pool, NULL, server->host, &addr))
+		return sa;
+
+	for (const struct addrinfo *ai = adns_cached_result(adns, server->host); ai; ai = ai->ai_next) {
+		if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6)
+			continue;
+		pga_copy(&addr, ai->ai_addr);
+		if (!candidate_failed(pool, NULL, server->host, &addr)) {
+			*salen = ai->ai_addrlen;
+			return ai->ai_addr;
+		}
+	}
+	return sa;
+}
+
 static void dns_connect(struct PgSocket *server)
 {
 	struct sockaddr_un sa_un;
@@ -1702,24 +1985,32 @@ static void dns_connect(struct PgSocket *server)
 
 	/* host list? */
 	if (db->host && strchr(db->host, ',')) {
-		int count = 1;
-		int n;
+		PgPool *pool = server->pool;
+		const char **hosts;
+		int count = database_hosts(db, &host_copy, &hosts);
+		int start = pool->rrcounter % count;
+		int chosen = start;
 
-		if (server->pool->db->load_balance_hosts == LOAD_BALANCE_HOSTS_DISABLE && server->pool->last_connect_failed)
-			server->pool->rrcounter++;
-
-		for (const char *p = db->host; *p; p++)
-			if (*p == ',')
-				count++;
-
-		host_copy = xstrdup(db->host);
-		for (host = strtok(host_copy, ","), n = 0; host; host = strtok(NULL, ","), n++)
-			if (server->pool->rrcounter % count == n)
+		/*
+		 * Skip entries that already failed in this round. With
+		 * load_balance_hosts=disable this is also what moves the sticky
+		 * entry along: rrcounter is left pointing at the chosen entry,
+		 * so it stays there until it fails too.
+		 */
+		for (int i = 0; i < count; i++) {
+			int n = (start + i) % count;
+			if (!host_exhausted(pool, NULL, hosts[n])) {
+				chosen = n;
 				break;
-		Assert(host);
+			}
+		}
+		host = hosts[chosen];
+		free(hosts);
 
-		if (server->pool->db->load_balance_hosts == LOAD_BALANCE_HOSTS_ROUND_ROBIN)
-			server->pool->rrcounter++;
+		if (db->load_balance_hosts == LOAD_BALANCE_HOSTS_ROUND_ROBIN)
+			pool->rrcounter = chosen + 1;
+		else
+			pool->rrcounter = chosen;
 	} else {
 		host = db->host;
 	}
@@ -1903,6 +2194,16 @@ void launch_new_connection(PgPool *pool, bool evict_if_needed)
 				  (cf_server_login_retry - (now - pool->last_connect_time)) / USEC);
 			return;
 		}
+		/*
+		 * The wait is over, so start a fresh round over all candidates.
+		 * If last_connect_failed stayed set, every failure in this round
+		 * would wait for server_login_retry again, turning a full outage
+		 * into one wait per host during recovery. last_login_failed is
+		 * kept so that clients keep getting the cached error until a
+		 * connection actually succeeds.
+		 */
+		pool->last_connect_failed = false;
+		pool_reset_failed_candidates(pool);
 	}
 
 	server_count = pool_server_count(pool);
@@ -2413,6 +2714,15 @@ void tag_pool_dirty(PgPool *pool)
 		server = container_of(item, PgSocket, head);
 		disconnect_server(server, true, "connect string changed");
 	}
+
+	/*
+	 * Failures and login errors from the old settings don't say anything
+	 * about the new ones, e.g. after a reload that fixes dbname every host
+	 * deserves another try. This comes after the loop above, since closing
+	 * those logins records them as failed.
+	 */
+	pool_reset_failed_candidates(pool);
+	pool_drop_pending_kill(pool);
 
 	msg = new_welcome_msg();
 	if (!msg)

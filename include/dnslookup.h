@@ -30,6 +30,8 @@ struct DNSToken *adns_resolve(struct DNSContext *ctx, const char *name, adns_cal
 
 void adns_cancel(struct DNSContext *ctx, struct DNSToken *tk);
 
+const struct addrinfo *adns_cached_result(struct DNSContext *ctx, const char *name);
+
 const char *adns_get_backend(void);
 
 void adns_zone_cache_maint(struct DNSContext *ctx);

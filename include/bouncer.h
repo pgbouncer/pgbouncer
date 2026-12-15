@@ -782,6 +782,7 @@ struct PgSocket {
 		uint8_t StoredKey[32];
 		uint8_t ServerKey[32];
 	} scram_state;
+	char *pending_sasl_final;	/* client: SCRAM server-final-message queued for welcome_client() */
 #ifdef HAVE_LDAP
 	char ldap_options[MAX_LDAP_CONFIG];
 #endif

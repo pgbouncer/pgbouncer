@@ -364,8 +364,19 @@ bool welcome_client(PgSocket *client)
 
 	slog_noise(client, "P: welcome_client");
 
-	/* copy prepared stuff around */
 	msg = pktbuf_temp();
+
+	/* send deferred SCRAM server-final-message before AuthenticationOk */
+	if (client->pending_sasl_final) {
+		pktbuf_write_generic(msg, PqMsg_AuthenticationRequest, "ib",
+				     AUTH_REQ_SASL_FIN,
+				     client->pending_sasl_final,
+				     strlen(client->pending_sasl_final));
+		free(client->pending_sasl_final);
+		client->pending_sasl_final = NULL;
+	}
+
+	/* copy prepared stuff around */
 	pktbuf_put_bytes(msg, pmsg->buf, pmsg->write_pos);
 
 	/*

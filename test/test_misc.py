@@ -640,6 +640,40 @@ def test_second_startup_message_rejected(bouncer, database):
             assert b"client re-sent startup pkt" in message
 
 
+def test_copy_data_outside_copy_after_query_completes(bouncer):
+    # CopyData outside of COPY is forwarded to the server without being
+    # tracked as an outstanding request. In transaction pooling the
+    # ReadyForQuery for the query before it used to release the server while
+    # the client was still in the middle of sending that CopyData; the rest of
+    # it then went to whichever connection reused the server's PgSocket, even
+    # one of another pool. Both connections have to be closed instead.
+    query = b"Q" + struct.pack("!I", 4 + len(b"select 1\0")) + b"select 1\0"
+    copy_data_header = b"d" + struct.pack("!I", 4 + 64 * 1024 * 1024)
+
+    with socket.create_connection((bouncer.host, bouncer.port)) as sock:
+        sock.settimeout(5)
+        sock.sendall(_startup_packet(b"bouncer", b"p3x"))
+        with sock.makefile("rb") as stream:
+            while _read_message(stream)[0] != b"Z":
+                pass
+
+            with bouncer.log_contains(
+                "closing because: unexpected data from client after query completed",
+                times=2,
+            ):
+                sock.sendall(query + copy_data_header)
+                while _read_message(stream)[0] != b"Z":
+                    pass
+                message_type, message = _read_message(stream)
+                assert message_type == b"E"
+                assert b"unexpected data from client after query completed" in message
+                assert stream.read(1) == b""
+
+    # The server that got the start of the CopyData was closed, so this opens
+    # a new one instead of waiting for the rest of that packet.
+    bouncer.sql("select 1", dbname="p3x")
+
+
 def test_protocol_extension_negotiation(bouncer):
     protocol_version = 0x30000
     extension = b"_pq_.test_protocol_negotiation"

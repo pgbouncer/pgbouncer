@@ -1202,7 +1202,6 @@ static bool scram_client_final(PgSocket *client, uint32_t datalen, const uint8_t
 	const char *client_final_nonce = NULL;
 	char *proof = NULL;
 	char *server_final_message;
-	int res;
 
 	ibuf = malloc(datalen + 1);
 	if (ibuf == NULL)
@@ -1235,15 +1234,17 @@ static bool scram_client_final(PgSocket *client, uint32_t datalen, const uint8_t
 		goto failed;
 	slog_debug(client, "SCRAM server-final-message = \"%s\"", server_final_message);
 
-	SEND_generic(res, client, PqMsg_AuthenticationRequest, "ib",
-		     AUTH_REQ_SASL_FIN,
-		     server_final_message,
-		     strlen(server_final_message));
+	/*
+	 * Defer AuthenticationSASLFinal until welcome_client() so it is sent
+	 * in the same write as AuthenticationOk, matching PostgreSQL's
+	 * sendAuthRequest().
+	 */
+	free(client->pending_sasl_final);
+	client->pending_sasl_final = server_final_message;
 
-	free(server_final_message);
 	free(proof);
 	free(ibuf);
-	return res;
+	return true;
 failed:
 	free(proof);
 	free(ibuf);

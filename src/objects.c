@@ -1610,6 +1610,8 @@ void disconnect_client_sqlstate(PgSocket *client, bool notify, const char *sqlst
 
 	free_header(&client->packet_cb_state.pkt);
 	free_scram_state(&client->scram_state);
+	free(client->pending_sasl_final);
+	client->pending_sasl_final = NULL;
 	if (client->login_user_credentials && client->login_user_credentials->mock_auth) {
 		free(client->login_user_credentials);
 		client->login_user_credentials = NULL;

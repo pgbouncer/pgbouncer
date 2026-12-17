@@ -855,6 +855,38 @@ void activate_client(PgSocket *client)
 }
 
 /*
+ * Disconnect a client because the pool's server logins have been failing,
+ * with the cached error and, if the server rejected the login, its SQLSTATE.
+ */
+static void disconnect_client_login_failed(PgSocket *client)
+{
+	PgPool *pool = client->pool;
+	char reason[sizeof(pool->last_connect_failed_message) + 128];
+
+	snprintf(reason, sizeof(reason), "server login has been failing, cached error: %s (server_login_retry)",
+		 pool->last_connect_failed_message);
+	disconnect_client_sqlstate(client, true,
+				   pool->last_login_failed_sqlstate[0] ? pool->last_login_failed_sqlstate : NULL,
+				   reason);
+}
+
+/*
+ * Whether a client that needs a server in a pool without a usable server
+ * connection should fail right away: the last login was rejected (unlike a
+ * failed connect, the next attempt would most likely fail the same way), no
+ * login is in progress, and launch_new_connection() won't try again before
+ * server_login_retry has passed.
+ */
+static bool pool_login_rejected_recently(PgPool *pool)
+{
+	if (!pool->last_connect_failed || !pool->last_login_failed_sqlstate[0])
+		return false;
+	if (pool_server_count(pool) > 0)
+		return false;
+	return get_cached_time() - pool->last_connect_time < cf_server_login_retry;
+}
+
+/*
  * Don't let clients queue at all if there is no working server connection.
  *
  * It must still allow following cases:
@@ -890,7 +922,7 @@ bool check_fast_fail(PgSocket *client)
 		return true;
 
 	/* Else we fail the client. */
-	disconnect_client(client, true, "server login has been failing, cached error: %s (server_login_retry)", pool->last_connect_failed_message);
+	disconnect_client_login_failed(client);
 
 	/*
 	 * Try to launch a new connection.  (launch_new_connection()
@@ -1252,6 +1284,7 @@ bool release_server(PgSocket *server)
 		pool->last_login_failed = false;
 		pool->last_connect_failed = false;
 		pool_reset_failed_candidates(pool);
+		pool->last_login_failed_sqlstate[0] = '\0';
 		break;
 	default:
 		fatal("bad server state: %d", server->state);
@@ -1420,6 +1453,18 @@ void disconnect_server(PgSocket *server, bool send_term, const char *reason, ...
 				safe_strcpy(pool->last_connect_failed_message,
 					    pool->round_login_error ? pool->round_login_error : reason,
 					    sizeof(pool->last_connect_failed_message));
+				/*
+				 * The code for clients failed fast with that error, empty
+				 * unless a server rejected the login (see
+				 * pool_login_rejected_recently()). 08P01 if it sent none.
+				 */
+				if (pool->round_login_error) {
+					safe_strcpy(pool->last_login_failed_sqlstate,
+						    pool->round_login_error_sqlstate[0] ? pool->round_login_error_sqlstate : "08P01",
+						    sizeof(pool->last_login_failed_sqlstate));
+				} else {
+					pool->last_login_failed_sqlstate[0] = '\0';
+				}
 				pool_login_round_failed(pool);
 			}
 		} else
@@ -2377,6 +2422,15 @@ bool finish_client_login(PgSocket *client)
 
 	/* check if we know server signature */
 	if (!client->pool->welcome_msg_ready) {
+		/*
+		 * Waiting would only get the client the same error after
+		 * server_login_retry.
+		 */
+		if (cf_pause_mode == P_NONE && !client->pool->db->db_paused &&
+		    pool_login_rejected_recently(client->pool)) {
+			disconnect_client_login_failed(client);
+			return false;
+		}
 		log_debug("finish_client_login: no welcome message, pause");
 		client->wait_for_welcome = true;
 		pause_client(client);
@@ -2714,6 +2768,7 @@ void tag_pool_dirty(PgPool *pool)
 	 */
 	pool_reset_failed_candidates(pool);
 	pool_drop_pending_kill(pool);
+	pool->last_login_failed_sqlstate[0] = '\0';
 
 	msg = new_welcome_msg();
 	if (!msg)

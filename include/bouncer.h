@@ -470,6 +470,13 @@ struct PgPool {
 	usec_t last_active_time;
 	bool last_connect_failed : 1;
 	char last_connect_failed_message[100];
+	/*
+	 * SQLSTATE sent with last_connect_failed_message when a server
+	 * rejected a login in the last failed round (server error or auth
+	 * failure, see round_login_error), empty if every server failed
+	 * otherwise (e.g. connect failure).
+	 */
+	char last_login_failed_sqlstate[6];
 	bool last_login_failed : 1;
 
 	bool welcome_msg_ready : 1;

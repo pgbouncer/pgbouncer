@@ -1685,6 +1685,7 @@ static void dns_callback(void *arg, const struct sockaddr *sa, int salen)
 	server->dns_token = NULL;
 
 	if (!sa) {
+		server->pool->connect_failed_check_waiting = true;
 		disconnect_server(server, true, "server DNS lookup failed");
 		return;
 	}

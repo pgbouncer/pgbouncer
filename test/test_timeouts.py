@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import psycopg
 import pytest
 
-from .utils import USE_SUDO
+from .utils import USE_SUDO, wait_until
 
 
 @pytest.mark.parametrize(
@@ -626,6 +626,93 @@ async def test_server_login_retry(pg, bouncer):
                 bouncer.atest(connect_timeout=10),
                 pg.delayed_start(1),
             )
+
+
+@pytest.mark.parametrize("existing_client", [True, False])
+def test_fast_fail_queued_query_when_server_unreachable(pg, bouncer, existing_client):
+    """
+    A query that is waiting for a server connection when PgBouncer fails to
+    connect to the server (here: connection refused, because Postgres is down)
+    should get an error right away, just like the queries that check_fast_fail()
+    rejects after that failure, instead of staying queued until
+    query_wait_timeout. This covers a client that was already connected before
+    the server went down and a client that connects afterwards.
+    """
+    bouncer.admin("set query_wait_timeout=10")
+    bouncer.admin("set server_tls_sslmode = disable")
+
+    # Connect the pool once, so its clients no longer wait for the first
+    # server connection (welcome message) when they log in.
+    bouncer.test()
+    conn = bouncer.conn() if existing_client else None
+    try:
+        pg.stop()
+        for _ in wait_until("server connections closed after Postgres stopped"):
+            if not bouncer.admin("show servers"):
+                break
+
+        if conn is None:
+            conn = bouncer.conn()
+
+        start = time.monotonic()
+        with pytest.raises(
+            psycopg.OperationalError, match=r"server login has been failing"
+        ):
+            conn.execute("select 1")
+        assert time.monotonic() - start < 5
+
+        # Queries after the failed connect attempt fail fast as well.
+        start = time.monotonic()
+        with pytest.raises(
+            psycopg.OperationalError, match=r"server login has been failing"
+        ):
+            bouncer.test()
+        assert time.monotonic() - start < 5
+    finally:
+        if conn is not None:
+            conn.close()
+        pg.start()
+
+
+@pytest.mark.skipif("not USE_SUDO")
+def test_fast_fail_queued_query_when_server_drops_packets(pg, bouncer):
+    """
+    When packets to the server are dropped instead of refused, a connect
+    attempt only fails after server_connect_timeout. Queries that are queued
+    until then should get an error at that point, instead of staying queued
+    until query_wait_timeout.
+    """
+    bouncer.admin("set query_wait_timeout=20")
+    bouncer.admin("set server_connect_timeout=3")
+    bouncer.admin("set server_idle_timeout=1")
+
+    # Connect the pool once, so its clients no longer wait for the first
+    # server connection (welcome message), then wait until the idle server
+    # connection is closed, so the pool has no usable server.
+    bouncer.test()
+    with bouncer.conn() as conn1, bouncer.conn() as conn2:
+        for _ in wait_until("idle server connections closed"):
+            if not bouncer.admin("show servers"):
+                break
+
+        with (
+            ThreadPoolExecutor(max_workers=2) as executor,
+            bouncer.log_contains(r"closing because: connect failed"),
+            pg.drop_traffic(),
+        ):
+            start = time.monotonic()
+            # The first query starts a connect attempt that hangs, the second
+            # one arrives while it does.
+            first = executor.submit(conn1.execute, "select 1")
+            time.sleep(1)
+            second = executor.submit(conn2.execute, "select 1")
+            for query in (first, second):
+                with pytest.raises(
+                    psycopg.OperationalError, match=r"server login has been failing"
+                ):
+                    query.result()
+            elapsed = time.monotonic() - start
+            assert 2 < elapsed < 10
 
 
 def test_server_connect_timeout_establish(pg, bouncer):

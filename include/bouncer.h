@@ -474,6 +474,9 @@ struct PgPool {
 
 	bool welcome_msg_ready : 1;
 
+	/* a connect attempt failed, per_loop_activate() checks waiting clients */
+	bool connect_failed_check_waiting : 1;
+
 	uint16_t rrcounter;		/* round-robin counter */
 
 	/*

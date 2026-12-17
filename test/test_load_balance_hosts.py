@@ -1,10 +1,11 @@
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
 
-from .utils import HAVE_IPV6_LOCALHOST
+from .utils import HAVE_IPV6_LOCALHOST, WINDOWS, wait_until
 
 
 def reject_login_from(pg, address):
@@ -90,6 +91,69 @@ def test_login_error_reported_when_round_ends_on_unreachable_host(bouncer, pg):
     ):
         bouncer.test(dbname="hostlist_login_error_first", connect_timeout=10)
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.skipif(
+    "WINDOWS", reason="Windows does not have SIGHUP, so reload kills the busy server"
+)
+def test_queued_client_kept_while_hosts_remain_untried(bouncer, pg):
+    # After a round that failed on every host, a failed connect attempt early
+    # in the next round must not fail the clients that are already waiting
+    # while other hosts are still untried. Here the first host doesn't
+    # resolve and 127.0.0.1 works again, so the waiting client should get a
+    # server.
+    bouncer.admin("set server_login_retry=5")
+    bouncer.admin("set query_wait_timeout=30")
+    dbname = "hostlist_bad_first_pool2"
+    with pg.hba_path.open() as f:
+        hba = f.read()
+    try:
+        with (
+            bouncer.conn(dbname=dbname) as conn1,
+            bouncer.conn(dbname=dbname) as conn2,
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            # conn1 keeps a server connection busy, so conn2 is queued
+            # instead of being failed fast while the next round fails.
+            sleep = executor.submit(conn1.execute, "select pg_sleep(30)")
+            for _ in wait_until("conn1 has a server connection"):
+                if pg.sql_value(
+                    "select count(*) from pg_stat_activity"
+                    " where query = 'select pg_sleep(30)'"
+                ):
+                    break
+
+            # A round that fails on every host: 127.0.0.1 rejects the login
+            # and the other host doesn't resolve.
+            log_start = len(bouncer.log_path.read_text())
+            reject_login_from(pg, "127.0.0.1/32")
+            query = executor.submit(conn2.execute, "select 1")
+            for _ in wait_until("connection round failed on all hosts"):
+                if re.search(
+                    rf"{dbname}/.*login failed on all 2 server candidates",
+                    bouncer.log_path.read_text()[log_start:],
+                ):
+                    break
+
+            # 127.0.0.1 works again, and the busy server connection goes away
+            # before the next round starts after server_login_retry.
+            with pg.hba_path.open("w") as f:
+                f.write(hba)
+            pg.reload()
+            with bouncer.log_contains(
+                rf"{dbname}/.*login failed, 1 of 2 server candidates tried"
+            ):
+                pg.sql(
+                    "select pg_terminate_backend(pid) from pg_stat_activity"
+                    " where query = 'select pg_sleep(30)'"
+                )
+                with pytest.raises(psycopg.OperationalError):
+                    sleep.result()
+                assert query.result(timeout=15).fetchone() == (1,)
+    finally:
+        with pg.hba_path.open("w") as f:
+            f.write(hba)
+        pg.reload()
 
 
 def test_all_hosts_bad_triggers_login_retry_backoff(bouncer):

@@ -128,6 +128,25 @@ static void per_loop_activate(PgPool *pool)
 	PgSocket *client;
 	int sv_tested, sv_used;
 
+	/*
+	 * A connect attempt failed: once every server has failed in this round,
+	 * fail waiting clients like find_server() fails new ones.  Not done
+	 * where the connect fails, because that can be inside
+	 * launch_new_connection().
+	 */
+	if (pool->connect_failed_check_waiting) {
+		pool->connect_failed_check_waiting = false;
+		if (pool->last_connect_failed) {
+			statlist_for_each_safe(item, &pool->waiting_client_list, tmp) {
+				client = container_of(item, PgSocket, head);
+				if (client->wait_for_welcome || (client->replication && !sending_auth_query(client)))
+					continue;
+				if (check_fast_fail(client))
+					break;
+			}
+		}
+	}
+
 	/* if there is a cancel request waiting, open a new connection */
 	if (!statlist_empty(&pool->waiting_cancel_req_list)) {
 		launch_new_connection(pool, /* evict_if_needed= */ true);
@@ -586,8 +605,10 @@ static void pool_server_maint(PgPool *pool)
 			Assert(server->state == SV_LOGIN);
 
 			age = now - server->connect_time;
-			if (age > cf_server_connect_timeout)
+			if (age > cf_server_connect_timeout) {
+				pool->connect_failed_check_waiting = true;
 				disconnect_server(server, true, "connect timeout");
+			}
 		}
 	}
 

@@ -775,7 +775,9 @@ If login to the server failed, because of failure to connect or from
 authentication, the pooler waits this much before retrying to connect.
 During the waiting interval, new clients trying to connect to the
 failing server will get an error immediately without another
-connection attempt. [seconds]
+connection attempt. Clients that are already waiting for a server
+connection when a connection attempt fails get the same error, unless
+the pool still has a usable server connection. [seconds]
 
 When `host` contains several entries, or a host name resolves to several
 addresses, the wait only starts once a connection attempt to each of them has

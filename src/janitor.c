@@ -128,6 +128,25 @@ static void per_loop_activate(PgPool *pool)
 	PgSocket *client;
 	int sv_tested, sv_used;
 
+	/*
+	 * A connect attempt failed: once every server has failed in this round,
+	 * fail waiting clients like find_server() fails new ones.  Not done
+	 * where the connect fails, because that can be inside
+	 * launch_new_connection().
+	 */
+	if (pool->connect_failed_check_waiting) {
+		pool->connect_failed_check_waiting = false;
+		if (pool->last_connect_failed) {
+			statlist_for_each_safe(item, &pool->waiting_client_list, tmp) {
+				client = container_of(item, PgSocket, head);
+				if (client->wait_for_welcome || (client->replication && !sending_auth_query(client)))
+					continue;
+				if (check_fast_fail(client))
+					break;
+			}
+		}
+	}
+
 	/* if there is a cancel request waiting, open a new connection */
 	if (!statlist_empty(&pool->waiting_cancel_req_list)) {
 		launch_new_connection(pool, /* evict_if_needed= */ true);
@@ -265,6 +284,7 @@ void per_loop_maint(void)
 		pool = container_of(item, PgPool, head);
 		if (pool->db->admin)
 			continue;
+		pool_kill_pending_clients(pool);
 		switch (cf_pause_mode) {
 		case P_NONE:
 			if (pool->db->db_paused) {
@@ -585,8 +605,10 @@ static void pool_server_maint(PgPool *pool)
 			Assert(server->state == SV_LOGIN);
 
 			age = now - server->connect_time;
-			if (age > cf_server_connect_timeout)
+			if (age > cf_server_connect_timeout) {
+				pool->connect_failed_check_waiting = true;
 				disconnect_server(server, true, "connect timeout");
+			}
 		}
 	}
 
@@ -827,6 +849,11 @@ void kill_pool(PgPool *pool)
 
 	pktbuf_free(pool->welcome_msg);
 
+	/* after closing new_server_list, which records its servers as failed */
+	pool_reset_failed_candidates(pool);
+	free(pool->failed_candidates);
+	pool_drop_pending_kill(pool);
+
 	list_del(&pool->map_head);
 	statlist_remove(&pool_list, &pool->head);
 	varcache_clean(&pool->orig_vars);
@@ -844,6 +871,11 @@ void kill_peer_pool(PgPool *pool)
 	close_server_list(&pool->new_server_list, reason);
 
 	pktbuf_free(pool->welcome_msg);
+
+	/* after closing new_server_list, which records its servers as failed */
+	pool_reset_failed_candidates(pool);
+	free(pool->failed_candidates);
+	pool_drop_pending_kill(pool);
 
 	list_del(&pool->map_head);
 	statlist_remove(&peer_pool_list, &pool->head);

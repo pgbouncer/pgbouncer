@@ -82,6 +82,9 @@ void accept_cancel_request(PgSocket *req);
 void forward_cancel_request(PgSocket *server);
 
 void launch_new_connection(PgPool *pool, bool evict_if_needed);
+void pool_reset_failed_candidates(PgPool *pool);
+void database_reset_failed_candidates(PgDatabase *db);
+bool pool_has_untried_candidates(PgSocket *server);
 
 void activate_client(PgSocket *client);
 

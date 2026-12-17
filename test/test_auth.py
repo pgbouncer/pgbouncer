@@ -900,7 +900,7 @@ async def test_change_server_password_reconnect(bouncer, pg):
             # Claim the connection
             cur1.execute("select 1")
             # Because of our fast client closure on server auth failures (see
-            # kill_pool_logins), we should only have one connection failing at
+            # server_login_rejected), we should only have one connection failing at
             # the postgres side. But we should still have 3 failing at the
             # pgbouncer side.
             with (
@@ -947,7 +947,7 @@ async def test_change_server_password_server_lifetime(bouncer, pg):
         await asyncio.sleep(3)
 
         # Because of our fast client closure on server auth failures (see
-        # kill_pool_logins), we should only have one connection failing at
+        # server_login_rejected), we should only have one connection failing at
         # the postgres side. But we should still have 3 failing at the
         # pgbouncer side.
         with (

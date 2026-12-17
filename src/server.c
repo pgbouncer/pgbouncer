@@ -23,6 +23,7 @@
 #include "bouncer.h"
 #include "usual/time.h"
 
+#include <usual/err.h>
 #include <usual/slab.h>
 
 #define ERRCODE_CANNOT_CONNECT_NOW "57P03"
@@ -67,14 +68,14 @@ failed_store:
 }
 
 /*
- * We cannot log in to the server at all. If we don't already have any usable
- * server connections, we disconnect all other clients in the pool that are
- * waiting for a server.
+ * If we don't already have any usable server connections, disconnect all
+ * clients in the pool that are waiting for a server.
  */
-void kill_pool_logins(PgPool *pool, const char *sqlstate, const char *msg)
+static void kill_waiting_clients(PgPool *pool, const char *sqlstate, const char *msg)
 {
 	struct List *item, *tmp;
 	PgSocket *client;
+
 	/*
 	 * The check for welcome_msg_ready is necessary because that indicates
 	 * that the pool got tagged as dirty. It's possible that there's still
@@ -92,12 +93,86 @@ void kill_pool_logins(PgPool *pool, const char *sqlstate, const char *msg)
 }
 
 /*
- * We cannot log in to the server at all. If we don't already have any usable
- * server connections, we disconnect all other clients in the pool that are
- * also waiting for a server. We disconnect them with exactly the same error
- * message and code as we received from the server.
+ * The server rejected our login. The waiting clients would almost certainly
+ * get the same error, so once no other server is left to try they are
+ * disconnected with it.
  */
-const char * kill_pool_logins_server_error(PgPool *pool, PktHdr *errpkt)
+void server_login_rejected(PgSocket *server, const char *sqlstate, const char *msg)
+{
+	PgPool *pool = server->pool;
+
+	free(pool->round_login_error);
+	pool->round_login_error = xstrdup(msg ? msg : "server login failed");
+	safe_strcpy(pool->round_login_error_sqlstate, sqlstate ? sqlstate : "",
+		    sizeof(pool->round_login_error_sqlstate));
+
+	/*
+	 * With several hosts a login error on one of them says nothing about
+	 * the others, e.g. a replica that was rebuilt without the database.
+	 * Waiting clients only get killed once every host has been tried; if
+	 * the round ends on a host that is down instead,
+	 * pool_login_round_failed() uses the error remembered above.
+	 */
+	if (pool_has_untried_candidates(server))
+		return;
+
+	kill_waiting_clients(pool, sqlstate, msg);
+}
+
+/*
+ * Called when a round of connection attempts has failed on every server. If
+ * one of them rejected the login, disconnect the waiting clients with that
+ * error, like server_login_rejected() does when that server is the last one
+ * tried.
+ * Otherwise every server was unreachable, and as with a single host the
+ * clients keep waiting for one to come back.
+ *
+ * The disconnecting is left to pool_kill_pending_clients(), see
+ * pending_kill_error for why.
+ */
+void pool_login_round_failed(PgPool *pool)
+{
+	if (!pool->round_login_error)
+		return;
+	free(pool->pending_kill_error);
+	pool->pending_kill_error = xstrdup(pool->round_login_error);
+	safe_strcpy(pool->pending_kill_sqlstate, pool->round_login_error_sqlstate,
+		    sizeof(pool->pending_kill_sqlstate));
+}
+
+void pool_drop_pending_kill(PgPool *pool)
+{
+	free(pool->pending_kill_error);
+	pool->pending_kill_error = NULL;
+	pool->pending_kill_sqlstate[0] = '\0';
+}
+
+/* Called from the janitor, outside any walk over the pool's client lists. */
+void pool_kill_pending_clients(PgPool *pool)
+{
+	char *msg = pool->pending_kill_error;
+	char sqlstate[sizeof(pool->pending_kill_sqlstate)];
+
+	if (!msg)
+		return;
+
+	/*
+	 * Detach the error first: disconnecting a replication client can end
+	 * another round, which stores a new pending error.
+	 */
+	safe_strcpy(sqlstate, pool->pending_kill_sqlstate, sizeof(sqlstate));
+	pool->pending_kill_error = NULL;
+	pool->pending_kill_sqlstate[0] = '\0';
+	kill_waiting_clients(pool, sqlstate[0] ? sqlstate : NULL, msg);
+	free(msg);
+}
+
+/*
+ * The server rejected our login with an ErrorResponse. Same as
+ * server_login_rejected(), using exactly the error message and code we
+ * received from the server.
+ */
+const char * server_login_rejected_by_error(PgSocket *server, PktHdr *errpkt)
 {
 	const char *level, *sqlstate, *msg;
 
@@ -112,8 +187,8 @@ const char * kill_pool_logins_server_error(PgPool *pool, PktHdr *errpkt)
 	 * "database system is starting up".
 	 */
 	if (sqlstate == NULL || strcmp(sqlstate, ERRCODE_CANNOT_CONNECT_NOW) != 0) {
-		log_noise("kill_pool_logins_server_error: sqlstate: %s", sqlstate ? sqlstate : "NULL");
-		kill_pool_logins(pool, sqlstate, msg);
+		log_noise("server_login_rejected_by_error: sqlstate: %s", sqlstate ? sqlstate : "NULL");
+		server_login_rejected(server, sqlstate, msg);
 	}
 	return msg;
 }
@@ -190,7 +265,7 @@ static bool handle_server_startup(PgSocket *server, PktHdr *pkt)
 		 * normal connection to report this problem.
 		 */
 		if (!server->replication) {
-			msg = kill_pool_logins_server_error(server->pool, pkt);
+			msg = server_login_rejected_by_error(server, pkt);
 			disconnect_server(server, true, "%s", (char *)msg);
 		} else {
 			log_server_error("S: login failed", pkt);
@@ -850,6 +925,7 @@ bool server_proto(SBuf *sbuf, SBufEvent evtype, struct MBuf *data)
 		break;
 	case SBUF_EV_CONNECT_FAILED:
 		Assert(server->state == SV_LOGIN);
+		server->pool->connect_failed_check_waiting = true;
 		disconnect_server(server, false, "connect failed");
 		break;
 	case SBUF_EV_CONNECT_OK:

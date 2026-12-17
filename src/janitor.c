@@ -265,6 +265,7 @@ void per_loop_maint(void)
 		pool = container_of(item, PgPool, head);
 		if (pool->db->admin)
 			continue;
+		pool_kill_pending_clients(pool);
 		switch (cf_pause_mode) {
 		case P_NONE:
 			if (pool->db->db_paused) {
@@ -827,6 +828,11 @@ void kill_pool(PgPool *pool)
 
 	pktbuf_free(pool->welcome_msg);
 
+	/* after closing new_server_list, which records its servers as failed */
+	pool_reset_failed_candidates(pool);
+	free(pool->failed_candidates);
+	pool_drop_pending_kill(pool);
+
 	list_del(&pool->map_head);
 	statlist_remove(&pool_list, &pool->head);
 	varcache_clean(&pool->orig_vars);
@@ -844,6 +850,11 @@ void kill_peer_pool(PgPool *pool)
 	close_server_list(&pool->new_server_list, reason);
 
 	pktbuf_free(pool->welcome_msg);
+
+	/* after closing new_server_list, which records its servers as failed */
+	pool_reset_failed_candidates(pool);
+	free(pool->failed_candidates);
+	pool_drop_pending_kill(pool);
 
 	list_del(&pool->map_head);
 	statlist_remove(&peer_pool_list, &pool->head);

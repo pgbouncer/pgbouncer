@@ -232,6 +232,9 @@ bool parse_peer(void *base, const char *name, const char *connstr)
 	/* tag the peer as alive */
 	peer->db_dead = false;
 
+	/* peers have no tag_pool_dirty(), which resets the round for databases */
+	if (!strcmpeq(host, peer->host) || port != peer->port)
+		database_reset_failed_candidates(peer);
 	free(peer->host);
 	peer->host = host;
 	peer->port = port;

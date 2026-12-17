@@ -1,7 +1,20 @@
 import re
+import time
 
 import psycopg
 import pytest
+
+from .utils import HAVE_IPV6_LOCALHOST
+
+
+def reject_login_from(pg, address):
+    """Make Postgres reject logins to p0 that arrive at the given address"""
+    with pg.hba_path.open() as f:
+        old_contents = f.read()
+    with pg.hba_path.open("w") as f:
+        f.write(f"host p0 bouncer {address} reject\n")
+        f.write(old_contents)
+    pg.reload()
 
 
 async def test_load_balance_hosts_disable_good_first(bouncer):
@@ -21,6 +34,77 @@ async def test_load_balance_hosts_disable_bad_first(bouncer):
         # The second connection will honor `load_balance_hosts` and use the
         # `disable` host.
         await bouncer.asleep(dbname="hostlist_bad_first", duration=0.5, times=2)
+
+
+def test_bad_host_does_not_trigger_login_retry_backoff(bouncer):
+    # If the failing first host still put the pool into its server_login_retry
+    # back-off, this connection would take at least 30 seconds and fail on
+    # connect_timeout.
+    bouncer.admin("set server_login_retry=30")
+    start = time.monotonic()
+    with (
+        bouncer.log_contains(r"closing because: server DNS lookup failed", 1),
+        bouncer.log_contains(r"1 of 2 server candidates tried, trying next one", 1),
+        bouncer.log_contains(r"backing off for server_login_retry", 0),
+    ):
+        bouncer.test(dbname="hostlist_bad_first", connect_timeout=10)
+    assert time.monotonic() - start < 5
+
+
+def test_several_bad_hosts_are_skipped_without_backoff(bouncer):
+    bouncer.admin("set server_login_retry=30")
+    start = time.monotonic()
+    with (
+        bouncer.log_contains(r"closing because: server DNS lookup failed", 2),
+        bouncer.log_contains(r"1 of 3 server candidates tried, trying next one", 1),
+        bouncer.log_contains(r"2 of 3 server candidates tried, trying next one", 1),
+        bouncer.log_contains(r"backing off for server_login_retry", 0),
+    ):
+        bouncer.test(dbname="hostlist_two_bad_first", connect_timeout=10)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.skipif("not HAVE_IPV6_LOCALHOST")
+def test_login_error_on_one_host_does_not_kill_clients(bouncer, pg):
+    # hostlist1 lists 127.0.0.1 before ::1, so the first attempt gets the
+    # login error, which must not disconnect the client while ::1 is untried.
+    reject_login_from(pg, "127.0.0.1/32")
+    with (
+        bouncer.log_contains(r"closing because: pg_hba.conf rejects connection", 1),
+        bouncer.log_contains(r"1 of 2 server candidates tried, trying next one", 1),
+    ):
+        bouncer.test(dbname="hostlist1", connect_timeout=10)
+
+
+def test_login_error_reported_when_round_ends_on_unreachable_host(bouncer, pg):
+    # The login error on the first host is not sent to the waiting client
+    # right away, because the second host is untried. That host turns out to
+    # be unreachable, which on its own never disconnects waiting clients. The
+    # client should still get the login error once the round is over, instead
+    # of waiting until a timeout.
+    bouncer.admin("set server_login_retry=30")
+    reject_login_from(pg, "127.0.0.1/32")
+    start = time.monotonic()
+    with pytest.raises(
+        psycopg.OperationalError, match=r"pg_hba.conf rejects connection"
+    ):
+        bouncer.test(dbname="hostlist_login_error_first", connect_timeout=10)
+    assert time.monotonic() - start < 5
+
+
+def test_all_hosts_bad_triggers_login_retry_backoff(bouncer):
+    bouncer.admin("set server_login_retry=30")
+    bouncer.admin("set client_login_timeout=3")
+    with (
+        # Each host is tried exactly once before the pool backs off, so the
+        # client does not cause a tight reconnect loop while it waits.
+        bouncer.log_contains(r"closing because: server DNS lookup failed", 2),
+        bouncer.log_contains(r"login failed on all 2 server candidates", 1),
+        pytest.raises(
+            psycopg.OperationalError, match=r"client_login_timeout \(server down\)"
+        ),
+    ):
+        bouncer.test(dbname="hostlist_all_bad", connect_timeout=10)
 
 
 def test_load_balance_hosts_reload(bouncer):

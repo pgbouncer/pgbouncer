@@ -21,14 +21,15 @@ from .utils import (
     wait_until,
 )
 
+PSYCOPG_VERSION = float(".".join(psycopg.__version__.split(".")[0:2]))
 
+
+@pytest.mark.skipif("PSYCOPG_VERSION < 3.4")
 def test_login_notify_message_negative(bouncer):
     """
     Negative test for login_notify_message
 
     Tests that NOTICE is not connection when login_notify_message is not set.
-    We are using psql here because psycopg does not seem to pick up notices that happen after
-    AuthenticationOk message and before ReadyForQuery.
     """
     config = f"""
     [databases]
@@ -43,21 +44,31 @@ def test_login_notify_message_negative(bouncer):
     pool_mode = session
     """
 
+    notices_received = []
+
+    def log_notice(diag):
+        notices_received.append(diag.message_primary)
+
     with bouncer.run_with_config(config):
-        ret = bouncer.psql(
-            query="SELECT 1;", dbname="postgres", user="puser1", password="foo"
+        conn_2: psycopg.Connection = psycopg.connect(
+            dbname="postgres",
+            user="puser1",
+            password="foo",
+            port=bouncer.port,
+            host=bouncer.host,
         )
-        assert ret.stderr == b""
-        assert ret.stdout == b" ?column? \n----------\n        1\n(1 row)\n\n"
+        conn_2.add_notice_handler(log_notice)
+        curr = conn_2.execute("select 1;")
+        curr.fetchall()
+        assert len(notices_received) == 0
 
 
+@pytest.mark.skipif("PSYCOPG_VERSION < 3.4")
 def test_login_notify_message(bouncer):
     """
     Positive test for login_notify_message
 
     Tests that NOTICE is correctly raised on connection when login_notify_message is set.
-    We are using psql here because psycopg does not seem to pick up notices that happen after
-    AuthenticationOk message and before ReadyForQuery.
     """
     config = f"""
     [databases]
@@ -73,12 +84,24 @@ def test_login_notify_message(bouncer):
     login_notify_message = You are now connected to pgbouncer
     """
 
+    notices_received = []
+
+    def log_notice(diag):
+        notices_received.append(diag.message_primary)
+
     with bouncer.run_with_config(config):
-        ret = bouncer.psql(
-            query="SELECT 1;", dbname="postgres", user="puser1", password="foo"
+        conn_2: psycopg.Connection = psycopg.connect(
+            dbname="postgres",
+            user="puser1",
+            password="foo",
+            port=bouncer.port,
+            host=bouncer.host,
         )
-        assert ret.stderr == b"NOTICE:  You are now connected to pgbouncer\n"
-        assert ret.stdout == b" ?column? \n----------\n        1\n(1 row)\n\n"
+        conn_2.add_notice_handler(log_notice)
+        curr = conn_2.execute("select 1;")
+        curr.fetchall()
+        assert len(notices_received) == 1
+        assert notices_received[0] == "You are now connected to pgbouncer"
 
 
 @pytest.mark.parametrize(

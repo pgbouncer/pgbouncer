@@ -288,7 +288,7 @@ static bool admin_show_databases(PgSocket *admin, const char *arg)
 	statlist_for_each(item, &database_list) {
 		db = container_of(item, PgDatabase, head);
 
-		server_lifetime_secs = (db->server_lifetime > 0 ? db->server_lifetime : cf_server_lifetime) / USEC;
+		server_lifetime_secs = (db->server_lifetime_set ? db->server_lifetime : cf_server_lifetime) / USEC;
 		f_user = db->forced_user_credentials ? db->forced_user_credentials->name : NULL;
 		pool_mode_str = NULL;
 		load_balance_hosts_str = NULL;

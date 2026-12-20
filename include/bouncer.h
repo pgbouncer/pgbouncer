@@ -615,6 +615,7 @@ struct PgDatabase {
 	int max_db_client_connections;	/* max connections that pgbouncer will accept from client to this database */
 	int max_db_connections;	/* max server connections between all pools */
 	usec_t server_lifetime;	/* max lifetime of server connection */
+	bool server_lifetime_set;	/* whether server_lifetime has been set for this database */
 	char *connect_query;	/* startup commands to send to server after connect */
 	enum LoadBalanceHosts load_balance_hosts;	/* strategy for host selection in a comma-separated host list */
 

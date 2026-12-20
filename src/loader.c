@@ -262,6 +262,7 @@ bool parse_database(void *base, const char *name, const char *connstr)
 	int max_db_client_connections = -1;
 	int max_db_connections = -1;
 	usec_t server_lifetime = 0;
+	bool server_lifetime_set = false;
 	int dbname_ofs;
 	int pool_mode = POOL_INHERIT;
 	enum LoadBalanceHosts load_balance_hosts = LOAD_BALANCE_HOSTS_ROUND_ROBIN;
@@ -356,6 +357,7 @@ bool parse_database(void *base, const char *name, const char *connstr)
 			max_db_client_connections = atoi(val);
 		} else if (strcmp("server_lifetime", key) == 0) {
 			server_lifetime = atoi(val) * USEC;
+			server_lifetime_set = true;
 		} else if (strcmp("load_balance_hosts", key) == 0) {
 			if (!cf_set_lookup(&load_balance_hosts_lookup, val)) {
 				log_error("invalid load_balance_hosts: %s", val);
@@ -434,6 +436,7 @@ bool parse_database(void *base, const char *name, const char *connstr)
 	db->max_db_client_connections = max_db_client_connections;
 	db->max_db_connections = max_db_connections;
 	db->server_lifetime = server_lifetime;
+	db->server_lifetime_set = server_lifetime_set;
 	db->load_balance_hosts = load_balance_hosts;
 	free(db->connect_query);
 	db->connect_query = connect_query;

@@ -93,6 +93,23 @@ def test_server_lifetime_per_pool(pg, bouncer):
     bouncer.test(dbname="p9")
 
 
+def test_server_lifetime_zero_per_database(pg, bouncer):
+    """A database-level server_lifetime=0 means single use, even if the global value is positive."""
+    rows = bouncer.admin("show databases")
+    lifetimes = {row[0]: row[8] for row in rows}
+    assert lifetimes["p9zero"] == 0
+
+    # each client disconnect closes the server connection, so the next one gets a new backend
+    pid1 = bouncer.sql_value("select pg_backend_pid()", dbname="p9zero")
+    pid2 = bouncer.sql_value("select pg_backend_pid()", dbname="p9zero")
+    assert pid1 != pid2
+
+    # a database without its own server_lifetime still inherits the global value and reuses the backend
+    pid1 = bouncer.sql_value("select pg_backend_pid()", dbname="p0")
+    pid2 = bouncer.sql_value("select pg_backend_pid()", dbname="p0")
+    assert pid1 == pid2
+
+
 def test_server_idle_timeout(pg, bouncer):
     bouncer.admin(f"set server_idle_timeout=2")
 

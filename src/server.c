@@ -311,7 +311,7 @@ int pool_min_pool_size(PgPool *pool)
 /* server_lifetime of the pool's db */
 usec_t pool_server_lifetime(PgPool *pool)
 {
-	if (pool->db->server_lifetime == 0)
+	if (!pool->db->server_lifetime_set)
 		return cf_server_lifetime;
 	else
 		return pool->db->server_lifetime;

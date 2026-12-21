@@ -1063,9 +1063,6 @@ static bool decide_startup_pool(PgSocket *client, PktHdr *pkt)
 		} else if (strcmp(key, "options") == 0) {
 			if (!set_startup_options(client, val))
 				goto fail;
-		} else if (strcmp(key, "application_name") == 0) {
-			set_appname(client, val);
-			appname_found = true;
 		} else if (strcmp(key, "replication") == 0) {
 			/* do nothing, already checked in the previous loop */
 		} else if (strncmp("_pq_.", key, 5) == 0) {
@@ -1076,6 +1073,9 @@ static bool decide_startup_pool(PgSocket *client, PktHdr *pkt)
 		} else if (strlist_contains(cf_ignore_startup_params, key)) {
 			/* takes precedence over tracking, see set_startup_options */
 			slog_debug(client, "ignoring startup parameter: %s=%s", key, val);
+		} else if (strcmp(key, "application_name") == 0) {
+			set_appname(client, val);
+			appname_found = true;
 		} else if (varcache_set(&client->vars, key, val)) {
 			slog_debug(client, "got var: %s=%s", key, val);
 		} else {

@@ -215,6 +215,27 @@ def test_auth_dbname_disabled(bouncer):
 
 
 @pytest.mark.md5
+@pytest.mark.parametrize(
+    "auth_user,error",
+    [
+        # wrong password in auth_file
+        ("puser2", 'password authentication failed for user "puser2"'),
+        ("pswcheck_not_in_auth_file", "empty password returned by client"),
+    ],
+)
+def test_auth_user_login_rejected(bouncer, auth_user, error):
+    """
+    If the server rejects the auth_user, the client gets that error at once
+    instead of waiting for query_wait_timeout (issue #649).
+    """
+    bouncer.admin(f"set auth_user='{auth_user}'")
+    bouncer.admin("set auth_type='md5'")
+
+    with pytest.raises(psycopg.OperationalError, match=error):
+        bouncer.test(dbname="p4", user="someuser", password="anypasswd")
+
+
+@pytest.mark.md5
 def test_auth_dbname_with_auto_database(bouncer):
     with bouncer.ini_path.open() as f:
         original = f.read()

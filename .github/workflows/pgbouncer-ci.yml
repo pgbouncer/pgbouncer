@@ -215,7 +215,7 @@ jobs:
         include:
           # The Debian jobs below use the PG version that ships with
           # them (so that we test what users are likely to use).
-          - { name: bookworm, image: debian:bookworm, pgversion: "15", build_system: meson }
+          - { name: bookworm, image: debian:bookworm, pgversion: "15", build_system: meson, system_python: true }
           - { name: trixie, image: debian:trixie, pgversion: "17", build_system: autoconf }
           - { name: forky, image: debian:forky, pgversion: "18", build_system: meson }
     env:
@@ -233,8 +233,12 @@ jobs:
           /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           apt-get update
           apt-get -y --no-install-recommends install autoconf automake ca-certificates cpio git iptables ldap-utils libc-ares-dev libevent-dev libldap-dev libpam0g-dev libssl-dev libsystemd-dev libtool make meson ninja-build pandoc pkg-config "postgresql-$PGVERSION" python3 python3-pip python3-venv slapd socat sudo
-          python3 -m venv /venv
-          /venv/bin/pip install .
+          if [ "${{ matrix.system_python }}" = "true" ]; then
+            apt-get -y --no-install-recommends install python3-filelock python3-psycopg python3-pytest python3-pytest-asyncio python3-pytest-timeout python3-pytest-xdist
+          else
+            python3 -m venv /venv
+            /venv/bin/pip install .
+          fi
           # -m creates the home directory; the install step writes to $HOME, and
           # unlike RHEL's useradd, Debian's doesn't create it by default.
           useradd -m user

@@ -104,13 +104,12 @@ build feature. Such additions would require careful review and
 maintainer and community consensus.
 
 The Python packages used by the test suite are configured in
-`pyproject.toml`. Since the test dependencies are installed from PyPI
-with pip (typically into a virtual environment), the packages
-available on supported operating systems can be disregarded. But the
-minimum supported Python version needs to be kept in mind: We must be
-able to run the test suite on all supported operating systems. The
-Python packages are intentionally not version-pinned, and so
-installations get whatever releases are current at the time.
+`pyproject.toml`. Most CI jobs install the current releases from PyPI
+with pip, typically into a virtual environment. The Debian Bookworm
+job uses Debian's Python packages so that distribution maintainers
+can run the tests without installing packages from PyPI. When changing
+test dependencies, check the Bookworm job as well as the minimum
+supported Python version.
 
 Special cases:
 

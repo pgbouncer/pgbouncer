@@ -62,6 +62,7 @@ norecursedirs = [
 
 filterwarnings = [
     'error',
+    'ignore:^Unknown config option. asyncio_default_fixture_loop_scope$:pytest.PytestConfigWarning',
     # Ignore psycopg close warnings. In some tests we don't close all opened
     # connections manually. This is no problem in practice. They get cleaned up
     # at the end of the test run anyway. It's only a few sockets and a bit of

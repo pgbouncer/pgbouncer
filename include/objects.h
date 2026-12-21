@@ -42,6 +42,7 @@ extern unsigned long long int last_pgsocket_id;
 
 PgDatabase *find_peer(int peer_id);
 PgDatabase *find_database(const char *name);
+void activate_autodatabase(PgDatabase *db);
 PgDatabase *find_or_register_database(PgSocket *connection, const char *name);
 PgGlobalUser *find_global_user(const char *name);
 PgCredentials *find_global_credentials(const char *name);

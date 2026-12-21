@@ -835,6 +835,21 @@ def test_ignore_tracked_startup_parameter(bouncer):
     )
 
 
+@pytest.mark.parametrize(
+    "params",
+    [{"application_name": "client1"}, {"options": "-c application_name=client1"}],
+)
+def test_ignore_application_name(bouncer, params):
+    default = bouncer.sql_value("SHOW application_name")
+    assert bouncer.sql_value("SHOW application_name", **params) == "client1"
+
+    bouncer.admin("set ignore_startup_parameters = application_name")
+    assert bouncer.sql_value("SHOW application_name", **params) == default
+
+    bouncer.admin("set application_name_add_host = 1")
+    assert bouncer.sql_value("SHOW application_name", **params).startswith("app - ")
+
+
 def test_startup_message_larger_than_pktbuf(bouncer):
     long_string = "1" * PKT_BUF_SIZE
     bouncer.test(options=f"-c extra_float_digits={long_string}")

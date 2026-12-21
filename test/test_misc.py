@@ -7,6 +7,7 @@ import time
 
 import psycopg
 import pytest
+from psycopg.rows import dict_row
 
 from .utils import (
     HAVE_IPV6_LOCALHOST,
@@ -17,6 +18,7 @@ from .utils import (
     PKT_BUF_SIZE,
     USE_UNIX_SOCKETS,
     WINDOWS,
+    wait_until,
 )
 
 
@@ -483,7 +485,6 @@ def test_track_extra_parameters(bouncer):
 
     test_set = {
         "intervalstyle": ["sql_standard", "postgres"],
-        "standard_conforming_strings": ["ON", "OFF"],
         "timezone": ["'Europe/Amsterdam'", "'Europe/Rome'"],
         "datestyle": ["PostgreSQL,European", "ISO,US"],
         "application_name": ["client1", "client2"],
@@ -491,7 +492,6 @@ def test_track_extra_parameters(bouncer):
 
     test_expected = {
         "intervalstyle": ["sql_standard", "postgres"],
-        "standard_conforming_strings": ["on", "off"],
         "timezone": ["Europe/Amsterdam", "Europe/Rome"],
         "datestyle": ["Postgres, DMY", "ISO, MDY"],
         "application_name": ["client1", "client2"],
@@ -500,6 +500,11 @@ def test_track_extra_parameters(bouncer):
     if not WINDOWS:
         test_set["client_encoding"] = ["LATIN1", "LATIN5"]
         test_expected["client_encoding"] = ["LATIN1", "LATIN5"]
+
+    # standard_conforming_strings was removed in server version 19
+    if PG_MAJOR_VERSION <= 18:
+        test_set["standard_conforming_strings"] = ["ON", "OFF"]
+        test_expected["standard_conforming_strings"] = ["on", "off"]
 
     # default_transaction-read_only was not marked as GUC_REPORT until server version 14
     if PG_MAJOR_VERSION >= 14:
@@ -633,6 +638,40 @@ def test_second_startup_message_rejected(bouncer, database):
                 message_type, message = _read_message(stream)
             assert message_type == b"E"
             assert b"client re-sent startup pkt" in message
+
+
+def test_copy_data_outside_copy_after_query_completes(bouncer):
+    # CopyData outside of COPY is forwarded to the server without being
+    # tracked as an outstanding request. In transaction pooling the
+    # ReadyForQuery for the query before it used to release the server while
+    # the client was still in the middle of sending that CopyData; the rest of
+    # it then went to whichever connection reused the server's PgSocket, even
+    # one of another pool. Both connections have to be closed instead.
+    query = b"Q" + struct.pack("!I", 4 + len(b"select 1\0")) + b"select 1\0"
+    copy_data_header = b"d" + struct.pack("!I", 4 + 64 * 1024 * 1024)
+
+    with socket.create_connection((bouncer.host, bouncer.port)) as sock:
+        sock.settimeout(5)
+        sock.sendall(_startup_packet(b"bouncer", b"p3x"))
+        with sock.makefile("rb") as stream:
+            while _read_message(stream)[0] != b"Z":
+                pass
+
+            with bouncer.log_contains(
+                "closing because: unexpected data from client after query completed",
+                times=2,
+            ):
+                sock.sendall(query + copy_data_header)
+                while _read_message(stream)[0] != b"Z":
+                    pass
+                message_type, message = _read_message(stream)
+                assert message_type == b"E"
+                assert b"unexpected data from client after query completed" in message
+                assert stream.read(1) == b""
+
+    # The server that got the start of the CopyData was closed, so this opens
+    # a new one instead of waiting for the rest of that packet.
+    bouncer.sql("select 1", dbname="p3x")
 
 
 def test_protocol_extension_negotiation(bouncer):
@@ -848,6 +887,27 @@ def test_default_transaction_read_only(bouncer):
         assert rwcur.execute("SHOW transaction_read_only").fetchone()[0] == "off"
 
 
+async def test_search_path_case_sensitive(bouncer):
+    bouncer.write_ini("track_extra_parameters = search_path\ndefault_pool_size = 1")
+    await bouncer.restart()
+    bouncer.admin("set pool_mode=transaction")
+
+    with (
+        bouncer.cur(dbname="p1", options='-c search_path="Foo"') as cur1,
+        bouncer.cur(dbname="p1", options='-c search_path="foo"') as cur2,
+    ):
+        pid1 = cur1.execute("SELECT pg_backend_pid()").fetchone()[0]
+        pid2 = cur2.execute("SELECT pg_backend_pid()").fetchone()[0]
+        assert pid1 == pid2
+
+        for _ in range(2):
+            sp1 = cur1.execute("SHOW search_path").fetchone()[0]
+            sp2 = cur2.execute("SHOW search_path").fetchone()[0]
+            assert sp1 != sp2
+            assert "Foo" in sp1
+            assert "foo" in sp2
+
+
 @pytest.mark.skipif("WINDOWS", reason="Windows doesn't support sending SIGTERM")
 async def test_repeated_sigterm(bouncer):
     with bouncer.cur() as cur:
@@ -963,6 +1023,16 @@ def test_shutdown_wait_for_servers(bouncer):
 
         thread = threading.Thread(target=run_blocked_query)
         thread.start()
+
+        # Wait until the blocked query is actually running on a server before
+        # shutting down. Otherwise SHUTDOWN WAIT_FOR_SERVERS can race ahead of
+        # the query reaching the server, find only an idle server connection
+        # (released immediately in pause mode) and exit right away, tearing
+        # down the admin socket before the assertions below can run.
+        for _ in wait_until("blocked query did not reach a server"):
+            servers = bouncer.admin("SHOW SERVERS", row_factory=dict_row)
+            if any(server["state"] == "active" for server in servers):
+                break
 
         bouncer.admin("SHUTDOWN WAIT_FOR_SERVERS")
 

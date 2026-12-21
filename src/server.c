@@ -907,6 +907,22 @@ bool server_proto(SBuf *sbuf, SBufEvent evtype, struct MBuf *data)
 					 */
 					if (server->link->copy_mode)
 						break;
+					/*
+					 * Client is still in the middle of a packet
+					 * that is forwarded without being tracked as
+					 * an outstanding request (CopyData outside
+					 * of COPY).  Releasing the server now would
+					 * leave the client's SBuf sending the rest
+					 * of that packet to a server it is no longer
+					 * linked to, possibly after the PgSocket has
+					 * been reused by another pool, and leave the
+					 * server with half a packet.  That data
+					 * belongs to no query, so close both.
+					 */
+					if (sbuf_is_sending(&server->link->sbuf)) {
+						disconnect_server(server, true, "unexpected data from client after query completed");
+						break;
+					}
 				}
 
 				/* retval does not matter here */

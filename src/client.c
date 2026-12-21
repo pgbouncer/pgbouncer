@@ -521,7 +521,7 @@ static bool check_if_need_ldap_authentication(PgSocket *client, const char *dbna
 {
 	if (cf_auth_type == AUTH_TYPE_HBA) {
 		struct HBARule *rule = hba_eval(parsed_hba, &client->remote_addr, !!client->sbuf.tls,
-						REPLICATION_NONE, dbname, username);
+						client->replication, dbname, username);
 		if (rule != NULL && rule->rule_method == AUTH_TYPE_LDAP)
 			return true;
 	}
@@ -552,9 +552,13 @@ bool set_pool(PgSocket *client, const char *dbname, const char *username)
 	/* avoid dealing with invalid data below, and give an
 	 * appropriate error message */
 	if (strlen(username) >= MAX_USERNAME) {
-		disconnect_client(client, true, "username too long");
+		/*
+		 * log before disconnecting: dbname and username point
+		 * into the startup packet, which disconnect_client() frees
+		 */
 		if (cf_log_connections)
 			slog_info(client, "login failed: db=%s user=%s", dbname, username);
+		disconnect_client(client, true, "username too long");
 		return false;
 	}
 
@@ -731,11 +735,14 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		}
 		if (length == (uint32_t)-1) {
 			/*
-			 * NULL - set an md5 password with an impossible value,
-			 * so that nothing will ever match
+			 * NULL - the role has no usable password (for example
+			 * an expired role under the default auth_query, or a
+			 * role created without a password).  Store an empty
+			 * password, which check_client_passwd() and
+			 * scram_client_first() never accept.
 			 */
-			password = "md5";
-			length = 3;
+			password = "";
+			length = 0;
 		} else {
 			if (!mbuf_get_chars(&pkt->data, length, &password)) {
 				disconnect_server(server, false, "bad packet");
@@ -768,7 +775,14 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		break;
 	case PqMsg_ReadyForQuery:
 		sbuf_prepare_skip(&client->link->sbuf, pkt->len);
-		if (!client->login_user_credentials) {
+		/*
+		 * set_pool() leaves the password-less global entry of an
+		 * already known user in place while the query runs.  Only a
+		 * DataRow replaces it (with credentials from db->user_tree),
+		 * so if it is still there the query did not find the user.
+		 */
+		if (!client->login_user_credentials
+		    || client->login_user_credentials == &client->login_user_credentials->global_user->credentials) {
 			if (cf_log_connections)
 				slog_info(client, "login failed: db=%s", client->db->name);
 			/*
@@ -785,7 +799,17 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 			disconnect_client(client, true, "no such user");
 		} else {
 			slog_noise(client, "auth query complete");
-			client->link->resetting = true;
+			/*
+			 * Unlink the auth_user server before resuming the client.
+			 * sbuf_continue() processes whatever the client already sent,
+			 * right now, and that can include a complete login followed by
+			 * queries. Those queries must go to a server of the client pool,
+			 * never to this auth_user connection.  The server itself is
+			 * released on its next flush event, because of resetting.
+			 */
+			server->resetting = true;
+			server->link = NULL;
+			client->link = NULL;
 			sbuf_continue(&client->sbuf);
 		}
 		/*
@@ -1148,7 +1172,14 @@ static bool scram_client_first(PgSocket *client, uint32_t datalen, const uint8_t
 		}
 	}
 
-	if (!build_server_first_message(&client->scram_state, user, user->mock_auth ? NULL : user->passwd))
+	/*
+	 * A user with an empty stored password cannot authenticate.  Treat it
+	 * like an unknown user rather than rejecting it outright: passing NULL
+	 * runs the mock exchange (and bypasses any cached verifier), so the
+	 * failure looks like a wrong password and does not reveal that such an
+	 * entry exists.
+	 */
+	if (!build_server_first_message(&client->scram_state, user, (user->mock_auth || !*user->passwd) ? NULL : user->passwd))
 		goto failed;
 	slog_debug(client, "SCRAM server-first-message = \"%s\"", client->scram_state.server_first_message);
 
@@ -1401,6 +1432,19 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 				 */
 				if (!*passwd) {
 					disconnect_client(client, true, "empty password returned by client");
+					return false;
+				}
+
+				/*
+				 * A password longer than MAX_PASSWORD can never be
+				 * correct: it would not fit in a PgCredentials and
+				 * PostgreSQL refuses to accept it. Reject it before
+				 * any of the password checks below get to see it,
+				 * so that none of them has to cope with an input
+				 * as large as max_packet_size allows.
+				 */
+				if (strlen(passwd) >= MAX_PASSWORD) {
+					disconnect_client(client, true, "password authentication failed");
 					return false;
 				}
 

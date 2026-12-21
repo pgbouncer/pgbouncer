@@ -92,6 +92,91 @@ def test_auth_user(pg, bouncer):
 
 
 @pytest.mark.md5
+def test_auth_query_null_password_is_not_md5(pg, bouncer):
+    """
+    Regression test for the NULL-password authentication bypass (md5).
+
+    When auth_query returns a SQL NULL password, PgBouncer used to store the
+    literal string "md5" as the user's password. Because "md5" is not a valid
+    35-byte MD5 secret it was classified as a plaintext password, so a client
+    offering the password "md5" authenticated successfully. A NULL password is
+    returned by the default auth_query for an expired role (defeating the
+    CVE-2025-2291 fix) and for any passwordless role, so an attacker who only
+    knew such a role name could log in with the password "md5".
+
+    authdb uses auth_user=pswcheck and the default auth_query, which returns
+    NULL for both of the roles below.
+    """
+    bouncer.default_db = "authdb"
+
+    # A passwordless role: rolpassword is NULL.
+    pg.sql("CREATE USER nopwuser LOGIN")
+    # someuser has a real password but is expired, so the default auth_query
+    # returns NULL for it too.
+    pg.sql("ALTER USER someuser VALID UNTIL '1999-01-01'")
+
+    try:
+        bouncer.admin("set auth_type='md5'")
+
+        # The sentinel string itself must never be accepted as a password.
+        for user in ["nopwuser", "someuser"]:
+            with pytest.raises(
+                psycopg.OperationalError,
+                match="(SASL|password) authentication failed",
+            ):
+                bouncer.test(user=user, password="md5")
+
+        # A NULL password must reject every password, not just "md5".
+        for user in ["nopwuser", "someuser"]:
+            with pytest.raises(
+                psycopg.OperationalError,
+                match="(SASL|password) authentication failed",
+            ):
+                bouncer.test(user=user, password="anypasswd")
+    finally:
+        pg.sql("ALTER USER someuser VALID UNTIL 'infinity'")
+        pg.sql("DROP USER nopwuser")
+
+
+@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
+def test_auth_query_null_password_is_not_scram(pg, bouncer):
+    """
+    Regression test for the NULL-password authentication bypass (scram-sha-256).
+
+    Similar to test_auth_query_null_password_is_not_md5 but using scram-sha-256.
+    """
+    bouncer.default_db = "authdb"
+
+    # A passwordless role: rolpassword is NULL.
+    pg.sql("CREATE USER nopwuser LOGIN")
+    # someuser has a real password but is expired, so the default auth_query
+    # returns NULL for it too.
+    pg.sql("ALTER USER someuser VALID UNTIL '1999-01-01'")
+
+    try:
+        bouncer.admin("set auth_type='scram-sha-256'")
+
+        # The sentinel string itself must never be accepted as a password.
+        for user in ["nopwuser", "someuser"]:
+            with pytest.raises(
+                psycopg.OperationalError,
+                match="(SASL|password) authentication failed",
+            ):
+                bouncer.test(user=user, password="md5")
+
+        # A NULL password must reject every password, not just "md5".
+        for user in ["nopwuser", "someuser"]:
+            with pytest.raises(
+                psycopg.OperationalError,
+                match="(SASL|password) authentication failed",
+            ):
+                bouncer.test(user=user, password="anypasswd")
+    finally:
+        pg.sql("ALTER USER someuser VALID UNTIL 'infinity'")
+        pg.sql("DROP USER nopwuser")
+
+
+@pytest.mark.md5
 def test_auth_dbname_global(bouncer):
     bouncer.admin(f"set auth_dbname='authdb'")
     bouncer.admin(f"set auth_user='pswcheck'")
@@ -285,6 +370,13 @@ def test_password_client(bouncer):
         psycopg.OperationalError, match="password authentication failed"
     ):
         bouncer.test(user="longpass", password="X" + LONG_PASSWORD)
+    # too long password against a stored SCRAM secret must be rejected
+    # before it is fed into the SCRAM password hashing
+    with pytest.raises(
+        psycopg.OperationalError, match="password authentication failed"
+    ):
+        bouncer.test(user="scramuser1", password="X" + LONG_PASSWORD)
+    bouncer.test(user="scramuser1", password="foo")
 
 
 @pytest.mark.md5

@@ -367,6 +367,21 @@ void sbuf_prepare_fetch(SBuf *sbuf, unsigned amount)
 }
 
 /*
+ * Returns true if SBuf still has bytes to deliver to its dst: the rest of a
+ * packet whose start was already forwarded, or data that could not be sent
+ * yet.  A packet that is only being fetched for a callback has no dst yet,
+ * so it does not count.
+ */
+bool sbuf_is_sending(SBuf *sbuf)
+{
+	if (sbuf->pkt_remain > 0 && sbuf->pkt_action != ACT_CALL)
+		return true;
+	if (sbuf->io && iobuf_amount_pending(sbuf->io) > 0)
+		return true;
+	return mbuf_avail_for_read(&sbuf->extra_packets) > 0;
+}
+
+/*
  * queue a packet for sending and free it too (on both failure and success)
  *
  * This is used to inject custom packets into the stream of packets from source

@@ -640,3 +640,17 @@ async def test_max_user_connections_eviction(pg, bouncer):
         r"closing because: evicted for max_user_connections \(age", times=1
     ):
         bouncer.test(dbname="p7b", user="maxedout", connect_timeout=10)
+
+
+async def test_max_user_connections_eviction_forced_user(pg, bouncer):
+    # p7d connects as maxedout through user= in the connection string, so its
+    # servers count towards the same max_user_connections as those of p7a.
+    await bouncer.asleep(
+        0.5, dbname="p7a", user="maxedout", times=3, connect_timeout=10
+    )
+    assert pg.connection_count("p7", users=["maxedout"]) == 3
+
+    with bouncer.log_contains(
+        r"closing because: evicted for max_user_connections \(age", times=1
+    ):
+        bouncer.test(dbname="p7d", user="bouncer", connect_timeout=10)

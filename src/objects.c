@@ -1840,7 +1840,7 @@ bool evict_pool_connection(PgPool *pool)
 
 
 /* evict the single most idle connection from among all pools to make room in the user */
-bool evict_user_connection(PgCredentials *user_credentials)
+bool evict_user_connection(PgGlobalUser *global_user)
 {
 	struct List *item;
 	PgPool *pool;
@@ -1848,7 +1848,7 @@ bool evict_user_connection(PgCredentials *user_credentials)
 
 	statlist_for_each(item, &pool_list) {
 		pool = container_of(item, PgPool, head);
-		if (pool->user_credentials != user_credentials)
+		if (pool->user_credentials->global_user != global_user)
 			continue;
 		oldest_connection = compare_connections_by_time(oldest_connection, last_socket(&pool->idle_server_list));
 		/* only evict testing connections if nobody's waiting */
@@ -1983,7 +1983,7 @@ allow_new:
 	if (max > 0) {
 		/* try to evict unused connection first */
 		while (evict_if_needed && pool->user_credentials->global_user->connection_count >= max) {
-			if (!evict_user_connection(pool->user_credentials)) {
+			if (!evict_user_connection(pool->user_credentials->global_user)) {
 				break;
 			}
 		}

@@ -572,6 +572,30 @@ def test_auto_database(bouncer):
         bouncer.test(dbname="p7")
 
 
+def test_auto_database_idle(bouncer):
+    with bouncer.ini_path.open() as f:
+        original = f.read()
+    with bouncer.ini_path.open("w") as f:
+        # uncomment the auto-database line
+        f.write(re.sub(r"^;\*", "*", original, flags=re.MULTILINE))
+
+    bouncer.admin("reload")
+    bouncer.admin("set server_idle_timeout=1")
+    bouncer.admin("set autodb_idle_timeout=4")
+
+    with bouncer.log_contains(r"registered new auto-database: p7", times=1):
+        bouncer.test(dbname="p7")
+        # long enough to become idle, but not to be dropped
+        time.sleep(3)
+        bouncer.test(dbname="p7")
+
+    with bouncer.log_contains(r"dropping database 'p7'", times=1):
+        time.sleep(8)
+
+    with bouncer.log_contains(r"registered new auto-database: p7", times=1):
+        bouncer.test(dbname="p7")
+
+
 # This test checks database specifications with host lists.  The way
 # we test this here is to have a host list containing an IPv4 and an
 # IPv6 representation of localhost, and then we check the log that

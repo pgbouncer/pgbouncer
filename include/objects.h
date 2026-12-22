@@ -18,6 +18,7 @@
 
 extern struct StatList user_list;
 extern struct AATree user_tree;
+extern struct AATree database_tree;
 extern struct StatList pool_list;
 extern struct StatList peer_pool_list;
 extern struct StatList database_list;

@@ -877,6 +877,7 @@ void kill_database(PgDatabase *db)
 	} else {
 		statlist_remove(&database_list, &db->head);
 	}
+	aatree_remove(&database_tree, (uintptr_t)db->name);
 
 	if (db->auth_dbname)
 		free((void *)db->auth_dbname);

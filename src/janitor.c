@@ -325,7 +325,7 @@ static void pool_client_maint(PgPool *pool)
 			if (user->client_idle_timeout > 0)
 				effective_client_idle_timeout = user->client_idle_timeout;
 
-			if (now - client->request_time > effective_client_idle_timeout)
+			if (effective_client_idle_timeout > 0 && now - client->request_time > effective_client_idle_timeout)
 				disconnect_client(client, true, "client_idle_timeout");
 		}
 	}

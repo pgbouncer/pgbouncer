@@ -355,6 +355,35 @@ def test_user_level_idle_client_timeout(bouncer):
             cur.execute("SELECT 1")
 
 
+def test_user_level_idle_client_timeout_other_user(bouncer):
+    """Test that user level client_idle_timeout does not affect other users."""
+    config = f"""
+        [databases]
+        postgres = host={bouncer.pg.host} port={bouncer.pg.port}
+
+        [pgbouncer]
+        listen_addr = {bouncer.host}
+        auth_type = trust
+        admin_users = pgbouncer
+        auth_file = {bouncer.auth_path}
+        listen_port = {bouncer.port}
+        logfile = {bouncer.log_path}
+        auth_dbname = postgres
+        pool_mode = transaction
+
+        [users]
+        puser1 = client_idle_timeout=60
+    """
+
+    with (
+        bouncer.run_with_config(config),
+        bouncer.cur(dbname="postgres", user="puser2") as cur,
+    ):
+        cur.execute("SELECT 1")
+        time.sleep(2)
+        cur.execute("SELECT 1")
+
+
 def test_user_level_idle_client_timeout_override(bouncer):
     """Test that user level client_idle_timeout overrides global level setting."""
     bouncer.admin("set pool_mode=transaction")

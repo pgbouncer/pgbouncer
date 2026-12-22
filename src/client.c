@@ -1711,9 +1711,10 @@ static bool handle_client_work(PgSocket *client, PktHdr *pkt)
 		 * into the packet queue through the extra_packets field of SBuf. This
 		 * requires that all previous data in the iobuf is flushed. So lets
 		 * just do that now, so that these functions don't have to worry about
-		 * doing that.
+		 * doing that. The exception is Bind, which often can be rewritten in
+		 * the iobuf itself, so it flushes only when needed.
 		 */
-		if (!sbuf_flush(sbuf))
+		if (pkt->type != PqMsg_Bind && !sbuf_flush(sbuf))
 			return false;
 
 		switch (pkt->type)

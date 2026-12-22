@@ -852,6 +852,9 @@ static bool sbuf_process_pending(SBuf *sbuf)
 			io = sbuf->io;
 			if (!io)
 				return false;
+
+			/* callback may have rewritten the packet in place */
+			avail = iobuf_amount_parse(io);
 		}
 
 		if (sbuf->pkt_action == ACT_SKIP || sbuf->pkt_action == ACT_CALL) {

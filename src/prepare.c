@@ -536,10 +536,30 @@ bool handle_bind_command(PgSocket *client, PktHdr *pkt)
 	PgPreparedStatement *ps;
 	PktBuf *buf;
 	int diff;
+	bool in_place = false;
 
 	Assert(server);
 
 	if (!unmarshall_bind_packet(client, pkt, &bp))
+		return false;
+
+	/*
+	 * If the server already knows the statement and the new name fits in the
+	 * iobuf, then we can rewrite the packet right there. That way it's sent
+	 * together with the packets around it, instead of needing extra sends.
+	 */
+	HASH_FIND_STR(client->client_prepared_statements, bp.name, client_ps);
+	if (client_ps && client->packet_cb_state.flag != CB_HANDLE_COMPLETE_PACKET) {
+		PgServerPreparedStatement *server_ps;
+
+		ps = client_ps->ps;
+		HASH_FIND_UINT64(server->server_prepared_statements, &ps->query_id, server_ps);
+		in_place = server_ps && iobuf_can_replace(client->sbuf.io, pkt->data.read_pos,
+							  pkt->data.read_pos - strlen(bp.name) + ps->stmt_name_len);
+	}
+
+	/* otherwise we insert packets, which requires a flushed iobuf */
+	if (!in_place && !sbuf_flush(&client->sbuf))
 		return false;
 
 	/* update stats */
@@ -597,6 +617,14 @@ bool handle_bind_command(PgSocket *client, PktHdr *pkt)
 				 pkt->data.write_pos - pkt->data.read_pos);
 		if (!sbuf_queue_packet(&client->sbuf, &server->sbuf, buf))
 			goto oom;
+		return true;
+	}
+
+	if (in_place) {
+		if (buf->failed)
+			goto oom;
+		iobuf_replace(client->sbuf.io, pkt->data.read_pos, buf->buf, buf->write_pos);
+		sbuf_prepare_send(&client->sbuf, &server->sbuf, pkt->len - diff);
 		return true;
 	}
 

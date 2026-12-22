@@ -121,6 +121,31 @@ static inline void iobuf_tag_skip(IOBuf *io, unsigned len)
 	io->done_pos = io->parse_pos;
 }
 
+/*
+ * can the first old_len unparsed bytes be replaced by new_len others?
+ *
+ * Not in a full buffer: that tells the main loop that there can be more data
+ * to receive, and a shorter replacement would hide it.
+ */
+static inline bool iobuf_can_replace(const IOBuf *io, unsigned old_len, unsigned new_len)
+{
+	unsigned room = iobuf_amount_recv(io);
+
+	return room > 0 && new_len <= old_len + room;
+}
+
+/* replace the first old_len unparsed bytes, moving the rest of the data */
+static inline void iobuf_replace(IOBuf *io, unsigned old_len, const void *data, unsigned new_len)
+{
+	uint8_t *pos = io->buf + io->parse_pos;
+
+	Assert(old_len <= iobuf_amount_parse(io));
+	memmove(pos + new_len, pos + old_len, iobuf_amount_parse(io) - old_len);
+	memcpy(pos, data, new_len);
+	io->recv_pos = io->recv_pos - old_len + new_len;
+	Assert(iobuf_sane(io));
+}
+
 static inline void iobuf_try_resync(IOBuf *io, unsigned small_pkt)
 {
 	unsigned avail = io->recv_pos - io->done_pos;

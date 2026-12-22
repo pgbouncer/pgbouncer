@@ -589,6 +589,32 @@ def test_pipeline_flushes_on_full_pkt_buf(bouncer):
         conn.pgconn.exit_pipeline_mode()
 
 
+# Bind packets get rewritten in pkt_buf to use the statement name of the server,
+# which can be longer or shorter than the one of the client. Vary the size, so
+# the end of pkt_buf falls on all parts of the packets.
+@pytest.mark.skipif("not LIBPQ_SUPPORTS_PIPELINING")
+@pytest.mark.parametrize("name", [b"s", b"s" * 60])
+def test_pipeline_bind_around_pkt_buf_end(bouncer, name):
+    with bouncer.conn() as conn:
+        result = conn.pgconn.prepare(name, b"SELECT $1::text")
+        assert result.status == pq.ExecStatus.COMMAND_OK
+
+        for size in range(PKT_BUF_SIZE // 4 - 120, PKT_BUF_SIZE // 4 + 10):
+            params = [str(i).encode() * size for i in range(5)]
+            conn.pgconn.enter_pipeline_mode()
+            for param in params:
+                conn.pgconn.send_query_prepared(name, [param])
+            conn.pgconn.pipeline_sync()
+
+            for param in params:
+                result = conn.pgconn.get_result()
+                assert result.status == pq.ExecStatus.TUPLES_OK
+                assert result.get_value(0, 0) == param
+                assert conn.pgconn.get_result() is None
+            assert conn.pgconn.get_result().status == pq.ExecStatus.PIPELINE_SYNC
+            conn.pgconn.exit_pipeline_mode()
+
+
 # This resolves a bug where we would incorrectly release a server connection
 # even though there were still requests in flight. This was causing a weird
 # errors in Npgsql, because halfway through the second transaction its

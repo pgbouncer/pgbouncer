@@ -591,6 +591,7 @@ struct PgGlobalUser {
  */
 struct PgDatabase {
 	struct List head;
+	struct AANode tree_node;	/* used to attach database to database_tree */
 	char name[MAX_DBNAME];	/* db name for clients */
 
 	/*

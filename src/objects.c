@@ -34,6 +34,9 @@ STATLIST(pool_list);
 STATLIST(peer_list);
 STATLIST(peer_pool_list);
 
+/* All databases by name, both the active and the idle ones. */
+struct AATree database_tree;
+
 /* All locally defined users (in auth_file) are kept here. */
 struct AATree user_tree;
 
@@ -147,6 +150,14 @@ static int credentials_node_cmp(uintptr_t userptr, struct AANode *node)
 	return strcmp(name, credentials->name);
 }
 
+/* compare string with PgDatabase->name, for usage with btree */
+static int database_node_cmp(uintptr_t nameptr, struct AANode *node)
+{
+	const char *name = (const char *)nameptr;
+	PgDatabase *db = container_of(node, PgDatabase, tree_node);
+	return strcmp(name, db->name);
+}
+
 /* destroy PgCredentials, for usage with btree */
 static void credentials_node_release(struct AANode *node, void *arg)
 {
@@ -157,6 +168,7 @@ static void credentials_node_release(struct AANode *node, void *arg)
 /* initialization before config loading */
 void init_objects(void)
 {
+	aatree_init(&database_tree, database_node_cmp, NULL);
 	aatree_init(&user_tree, global_user_node_cmp, NULL);
 	aatree_init(&pam_user_tree, credentials_node_cmp, NULL);
 	user_cache = slab_create("user_cache", sizeof(PgGlobalUser), 0, NULL, USUAL_ALLOC);
@@ -479,6 +491,7 @@ PgDatabase *add_database(const char *name)
 		}
 		aatree_init(&db->user_tree, credentials_node_cmp, credentials_node_release);
 		put_in_order(&db->head, &database_list, cmp_database);
+		aatree_insert(&database_tree, (uintptr_t)db->name, &db->tree_node);
 	}
 
 	return db;
@@ -636,24 +649,21 @@ PgDatabase *find_peer(int peer_id)
 /* find an existing database */
 PgDatabase *find_database(const char *name)
 {
-	struct List *item, *tmp;
 	PgDatabase *db;
-	statlist_for_each(item, &database_list) {
-		db = container_of(item, PgDatabase, head);
-		if (strcmp(db->name, name) == 0)
-			return db;
+	struct AANode *node;
+
+	node = aatree_search(&database_tree, (uintptr_t)name);
+	if (!node)
+		return NULL;
+
+	db = container_of(node, PgDatabase, tree_node);
+	if (db->inactive_time) {
+		/* idle auto-database, make it active again */
+		db->inactive_time = 0;
+		statlist_remove(&autodatabase_idle_list, &db->head);
+		put_in_order(&db->head, &database_list, cmp_database);
 	}
-	/* also trying to find in idle autodatabases list */
-	statlist_for_each_safe(item, &autodatabase_idle_list, tmp) {
-		db = container_of(item, PgDatabase, head);
-		if (strcmp(db->name, name) == 0) {
-			db->inactive_time = 0;
-			statlist_remove(&autodatabase_idle_list, &db->head);
-			put_in_order(&db->head, &database_list, cmp_database);
-			return db;
-		}
-	}
-	return NULL;
+	return db;
 }
 
 /*
@@ -2555,6 +2565,7 @@ void objects_cleanup(void)
 	memset(&login_client_list, 0, sizeof login_client_list);
 	memset(&user_list, 0, sizeof user_list);
 	memset(&database_list, 0, sizeof database_list);
+	memset(&database_tree, 0, sizeof database_tree);
 	memset(&pool_list, 0, sizeof pool_list);
 	memset(&pam_user_tree, 0, sizeof pam_user_tree);
 	memset(&user_tree, 0, sizeof user_tree);

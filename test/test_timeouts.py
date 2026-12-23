@@ -16,8 +16,10 @@ from .utils import USE_SUDO
         (2, None, None),
         (None, 2, None),
         (200, 2, None),
+        (0, 2, None),
         (None, None, 2),
         (200, None, 2),
+        (0, None, 2),
     ],
 )
 async def test_query_wait_timeout(

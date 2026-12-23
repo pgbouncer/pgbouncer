@@ -223,6 +223,9 @@ extern int cf_sbuf_len;
  * password. So the largest cleartext password we can still forward to a
  * server is 65535 - 4 - 1 = 65530 bytes, which means the buffer (which
  * includes the NUL) can be at most 65531.
+ *
+ * This is a validation bound, not a storage size.  PgCredentials stores the
+ * secret out of line so idle users do not pay this many bytes each.
  */
 #define MAX_PASSWORD    65531
 
@@ -517,7 +520,7 @@ struct PgPool {
 struct PgCredentials {
 	struct AANode tree_node;	/* used to attach user to tree */
 	char name[MAX_USERNAME];
-	char passwd[MAX_PASSWORD];
+	char *passwd;		/* owned; empty string if unset */
 	bool mock_auth;			/* not a real user, only for mock auth */
 	bool dynamic_passwd;		/* does the password need to be refreshed every use */
 
@@ -555,6 +558,16 @@ struct PgCredentials {
 	 */
 	bool scram_passthrough_valid;
 };
+
+/*
+ * Live credentials keep an owned string. Treat a missing pointer as empty so
+ * authentication fails closed instead of crashing if a teardown path races a
+ * reader.
+ */
+static inline const char *credentials_get_passwd(const PgCredentials *credentials)
+{
+	return credentials->passwd ? credentials->passwd : "";
+}
 
 /*
  * The global user is used for configuration settings and connection count. It

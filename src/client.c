@@ -81,27 +81,27 @@ static bool check_client_passwd(PgSocket *client, const char *passwd)
 		return false;
 
 	/* disallow empty passwords */
-	if (!*user->passwd)
+	if (!*credentials_get_passwd(user))
 		return false;
 
 	switch (auth_type) {
 	case AUTH_TYPE_PLAIN:
-		switch (get_password_type(user->passwd)) {
+		switch (get_password_type(credentials_get_passwd(user))) {
 		case PASSWORD_TYPE_PLAINTEXT:
-			return strcmp(user->passwd, passwd) == 0;
+			return strcmp(credentials_get_passwd(user), passwd) == 0;
 		case PASSWORD_TYPE_MD5: {
 			char md5[MD5_PASSWD_LEN + 1];
 			if (!pg_md5_encrypt(passwd, user->name, strlen(user->name), md5))
 				return false;
-			return strcmp(user->passwd, md5) == 0;
+			return strcmp(credentials_get_passwd(user), md5) == 0;
 		}
 		case PASSWORD_TYPE_SCRAM_SHA_256:
-			return scram_verify_plain_password(client, user->name, passwd, user->passwd);
+			return scram_verify_plain_password(client, user->name, passwd, credentials_get_passwd(user));
 		default:
 			return false;
 		}
 	case AUTH_TYPE_MD5: {
-		char *stored_passwd;
+		const char *stored_passwd;
 		char md5[MD5_PASSWD_LEN + 1];
 
 		if (strlen(passwd) != MD5_PASSWD_LEN)
@@ -114,12 +114,12 @@ static bool check_client_passwd(PgSocket *client, const char *passwd)
 		 * plain text.  If the latter, we compute the inner
 		 * md5() call first.
 		 */
-		if (get_password_type(user->passwd) == PASSWORD_TYPE_PLAINTEXT) {
-			if (!pg_md5_encrypt(user->passwd, user->name, strlen(user->name), md5))
+		if (get_password_type(credentials_get_passwd(user)) == PASSWORD_TYPE_PLAINTEXT) {
+			if (!pg_md5_encrypt(credentials_get_passwd(user), user->name, strlen(user->name), md5))
 				return false;
 			stored_passwd = md5;
 		} else {
-			stored_passwd = user->passwd;
+			stored_passwd = credentials_get_passwd(user);
 		}
 		if (!pg_md5_encrypt(stored_passwd + 3, (char *)client->tmp_login_salt, 4, md5))
 			return false;
@@ -420,7 +420,7 @@ static bool finish_set_pool(PgSocket *client)
 #endif
 
 	if (auth == AUTH_TYPE_MD5) {
-		if (get_password_type(client->login_user_credentials->passwd) == PASSWORD_TYPE_SCRAM_SHA_256)
+		if (get_password_type(credentials_get_passwd(client->login_user_credentials)) == PASSWORD_TYPE_SCRAM_SHA_256)
 			auth = AUTH_TYPE_SCRAM_SHA_256;
 	}
 
@@ -673,6 +673,10 @@ bool set_pool(PgSocket *client, const char *dbname, const char *username)
 
 			client->login_user_credentials->mock_auth = true;
 			safe_strcpy(client->login_user_credentials->name, username, sizeof(client->login_user_credentials->name));
+			if (!credentials_set_passwd(client->login_user_credentials, "")) {
+				disconnect_client(client, true, "out of memory");
+				return false;
+			}
 			if (!check_user_connection_count(client)) {
 				return false;
 			}
@@ -687,7 +691,8 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 	uint16_t columns;
 	uint32_t length;
 	const char *username, *password;
-	PgCredentials credentials;
+	char name[MAX_USERNAME];
+	char *stored_passwd = NULL;
 	PgSocket *server = client->link;
 
 	switch (pkt->type) {
@@ -702,7 +707,7 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		}
 		break;
 	case PqMsg_DataRow:
-		memset(&credentials, 0, sizeof(credentials));
+		memset(name, 0, sizeof(name));
 		if (!mbuf_get_uint16be(&pkt->data, &columns)) {
 			disconnect_server(server, false, "bad packet");
 			return false;
@@ -726,9 +731,9 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 			disconnect_server(server, false, "bad packet");
 			return false;
 		}
-		if (sizeof(credentials.name) - 1 < length)
-			length = sizeof(credentials.name) - 1;
-		memcpy(credentials.name, username, length);
+		if (sizeof(name) - 1 < length)
+			length = sizeof(name) - 1;
+		memcpy(name, username, length);
 		if (!mbuf_get_uint32be(&pkt->data, &length)) {
 			disconnect_server(server, false, "bad packet");
 			return false;
@@ -749,12 +754,20 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 				return false;
 			}
 		}
-		if (sizeof(credentials.passwd) - 1 < length)
-			length = sizeof(credentials.passwd) - 1;
-		memcpy(credentials.passwd, password, length);
+		if (length >= MAX_PASSWORD)
+			length = MAX_PASSWORD - 1;
+		stored_passwd = malloc(length + 1);
+		if (stored_passwd == NULL) {
+			disconnect_server(server, false, "out of memory");
+			return false;
+		}
+		memcpy(stored_passwd, password, length);
+		stored_passwd[length] = '\0';
 
-		slog_debug(client, "successfully parsed auth_query response for user %s", credentials.name);
-		client->login_user_credentials = add_dynamic_credentials(client->db, credentials.name, credentials.passwd);
+		slog_debug(client, "successfully parsed auth_query response for user %s", name);
+		client->login_user_credentials = add_dynamic_credentials(client->db, name, stored_passwd);
+		explicit_bzero(stored_passwd, length);
+		free(stored_passwd);
 		if (!check_user_connection_count(client)) {
 			return false;
 		}
@@ -1161,8 +1174,8 @@ static bool scram_client_first(PgSocket *client, uint32_t datalen, const uint8_t
 		goto failed;
 
 	if (!user->mock_auth) {
-		slog_debug(client, "stored secret = \"%s\"", user->passwd);
-		switch (get_password_type(user->passwd)) {
+		slog_debug(client, "stored secret = \"%s\"", credentials_get_passwd(user));
+		switch (get_password_type(credentials_get_passwd(user))) {
 		case PASSWORD_TYPE_MD5:
 			slog_error(client, "SCRAM authentication failed: user has MD5 secret");
 			goto failed;
@@ -1179,7 +1192,7 @@ static bool scram_client_first(PgSocket *client, uint32_t datalen, const uint8_t
 	 * failure looks like a wrong password and does not reveal that such an
 	 * entry exists.
 	 */
-	if (!build_server_first_message(&client->scram_state, user, (user->mock_auth || !*user->passwd) ? NULL : user->passwd))
+	if (!build_server_first_message(&client->scram_state, user, (user->mock_auth || !*credentials_get_passwd(user)) ? NULL : credentials_get_passwd(user)))
 		goto failed;
 	slog_debug(client, "SCRAM server-first-message = \"%s\"", client->scram_state.server_first_message);
 
@@ -1437,8 +1450,7 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 
 				/*
 				 * A password longer than MAX_PASSWORD can never be
-				 * correct: it would not fit in a PgCredentials and
-				 * PostgreSQL refuses to accept it. Reject it before
+				 * correct: PostgreSQL refuses to accept it. Reject it before
 				 * any of the password checks below get to see it,
 				 * so that none of them has to cope with an input
 				 * as large as max_packet_size allows.

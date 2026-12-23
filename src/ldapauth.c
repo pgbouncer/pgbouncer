@@ -576,7 +576,10 @@ static void ldap_auth_finish(struct ldap_auth_request *request, int status)
 	bool authenticated = (status == LDAP_STATUS_SUCCESS);
 
 	if (authenticated) {
-		safe_strcpy(client->login_user_credentials->passwd, request->password, sizeof(client->login_user_credentials->passwd));
+		if (!credentials_set_passwd(client->login_user_credentials, request->password)) {
+			disconnect_client(client, true, "out of memory");
+			return;
+		}
 		sbuf_continue(&client->sbuf);
 	} else {
 		disconnect_client(client, true, "LDAP authentication failed");

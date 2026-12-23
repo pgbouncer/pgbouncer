@@ -460,7 +460,7 @@ static PgCredentials *get_srv_psw(PgSocket *server)
 	PgCredentials *credentials = server->pool->user_credentials;
 
 	/* if forced user without password, use userlist psw */
-	if (!credentials->passwd[0] && db->forced_user_credentials) {
+	if (!credentials_get_passwd(credentials)[0] && db->forced_user_credentials) {
 		PgCredentials *c2 = find_global_credentials(credentials->name);
 		if (c2)
 			return c2;
@@ -503,24 +503,25 @@ static bool login_clear_psw(PgSocket *server)
 {
 	PgCredentials *credentials = get_srv_psw(server);
 	slog_debug(server, "P: send clear password");
-	return send_password(server, credentials->passwd);
+	return send_password(server, credentials_get_passwd(credentials));
 }
 
 static bool login_md5_psw(PgSocket *server, const uint8_t *salt)
 {
-	char txt[MD5_PASSWD_LEN + 1], *src;
+	char txt[MD5_PASSWD_LEN + 1];
+	const char *src;
 	PgCredentials *credentials = get_srv_psw(server);
 
 	slog_debug(server, "P: send md5 password");
 
-	switch (get_password_type(credentials->passwd)) {
+	switch (get_password_type(credentials_get_passwd(credentials))) {
 	case PASSWORD_TYPE_PLAINTEXT:
-		if (!pg_md5_encrypt(credentials->passwd, credentials->name, strlen(credentials->name), txt))
+		if (!pg_md5_encrypt(credentials_get_passwd(credentials), credentials->name, strlen(credentials->name), txt))
 			return false;
 		src = txt + 3;
 		break;
 	case PASSWORD_TYPE_MD5:
-		src = credentials->passwd + 3;
+		src = credentials_get_passwd(credentials) + 3;
 		break;
 	default:
 		slog_error(server, "cannot do MD5 authentication: wrong password type");
@@ -540,7 +541,7 @@ static bool login_scram_sha_256(PgSocket *server)
 	bool res;
 	char *client_first_message = NULL;
 
-	switch (get_password_type(credentials->passwd)) {
+	switch (get_password_type(credentials_get_passwd(credentials))) {
 	case PASSWORD_TYPE_PLAINTEXT:
 		/* ok */
 		break;

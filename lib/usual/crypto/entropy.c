@@ -73,7 +73,7 @@ static int getentropy_win32(void *dst, size_t len)
 	return res;
 }
 
-#endif /* WIN32 */
+#endif	/* WIN32 */
 
 /*
  * Linux getrandom()
@@ -106,7 +106,7 @@ retry:
 	return -1;
 }
 
-#endif /* getrandom */
+#endif	/* getrandom */
 
 
 /*
@@ -221,7 +221,7 @@ reopen:
 	return -1;
 }
 
-#endif /* devrandom */
+#endif	/* devrandom */
 
 /*
  * Export BSD-style getentropy().
@@ -255,4 +255,4 @@ int getentropy(void *dst, size_t bytes)
 	return res;
 }
 
-#endif /* !HAVE_GETENTROPY */
+#endif	/* !HAVE_GETENTROPY */

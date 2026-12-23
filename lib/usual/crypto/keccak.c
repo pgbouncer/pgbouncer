@@ -158,7 +158,7 @@ static void keccak_f(struct KeccakContext *ctx)
 	}
 }
 
-#else /* !KECCAK_SMALL - fast 64-bit */
+#else	/* !KECCAK_SMALL - fast 64-bit */
 
 static void keccak_f(struct KeccakContext *ctx)
 {
@@ -466,7 +466,7 @@ static void keccak_f(struct KeccakContext *ctx)
 	}
 }
 
-#endif /* !KECCAK_SMALL */
+#endif	/* !KECCAK_SMALL */
 
 static inline void xor_lane(struct KeccakContext *ctx, int lane, uint64_t val)
 {
@@ -484,7 +484,7 @@ static void extract(uint8_t *dst, const struct KeccakContext *ctx, int startLane
 }
 
 
-#else /* KECCAK_32BIT */
+#else	/* KECCAK_32BIT */
 
 
 /*
@@ -1181,7 +1181,7 @@ static void extract(uint8_t *dst, const struct KeccakContext *ctx, int startLane
 	}
 }
 
-#endif /* KECCAK_32BIT */
+#endif	/* KECCAK_32BIT */
 
 
 /*

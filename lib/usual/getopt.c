@@ -489,4 +489,4 @@ int getopt_long_only(int nargc, char *nargv[], const char *options,
 				FLAG_PERMUTE|FLAG_LONGONLY));
 }
 
-#endif /* NEED_USUAL_GETOPT */
+#endif	/* NEED_USUAL_GETOPT */

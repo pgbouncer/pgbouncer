@@ -252,4 +252,4 @@ int tls_check_name(struct tls *ctx, X509 *cert, const char *name)
 	return tls_check_common_name(ctx, cert, name);
 }
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

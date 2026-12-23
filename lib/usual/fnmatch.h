@@ -58,6 +58,6 @@
  */
 int fnmatch(const char *pat, const char *str, int flags);
 
-#endif /* NEED_USUAL_FNMATCH */
+#endif	/* NEED_USUAL_FNMATCH */
 
-#endif /* !_USUAL_FNMATCH_H_ */
+#endif	/* !_USUAL_FNMATCH_H_ */

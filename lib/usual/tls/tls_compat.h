@@ -91,7 +91,7 @@ static inline X509_OBJECT *X509_STORE_CTX_get_obj_by_subject(X509_STORE_CTX *ctx
 #define EVP_PKEY_get0_DH(pkey) EVP_PKEY_get0(pkey)
 #define EVP_PKEY_get0_EC_KEY(pkey) EVP_PKEY_get0(pkey)
 
-#endif /* OpenSSL <1.1 */
+#endif	/* OpenSSL <1.1 */
 
 /*
  * OpenSSL 4.0 returns const pointers from X509_get_subject_name() etc.
@@ -155,6 +155,6 @@ void tls_compat_cleanup(void);
 #define TLS1_3_VERSION 0x0304
 #endif
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */
 
-#endif /* _USUAL_TLS_COMPAT_H_ */
+#endif	/* _USUAL_TLS_COMPAT_H_ */

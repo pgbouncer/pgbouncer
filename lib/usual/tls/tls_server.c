@@ -232,4 +232,4 @@ err:
 	return (rv);
 }
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

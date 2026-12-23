@@ -55,8 +55,8 @@ typedef INIT_ONCE pthread_once_t;
 int pthread_once(pthread_once_t *once, void (*once_func)(void));
 #endif
 
-#endif /* WIN32 */
+#endif	/* WIN32 */
 
-#endif /* HAVE_PTHREAD_H */
+#endif	/* HAVE_PTHREAD_H */
 
 #endif

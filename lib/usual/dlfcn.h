@@ -42,5 +42,5 @@ void *dlsym(void *hptr, const char *fname);
 int dlclose(void *hptr);
 const char *dlerror(void);
 
-#endif /* _WIN32 */
-#endif /* !_USUAL_DLFCN_H_ */
+#endif	/* _WIN32 */
+#endif	/* !_USUAL_DLFCN_H_ */

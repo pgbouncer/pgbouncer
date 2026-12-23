@@ -204,7 +204,7 @@ einval:
 	return EAI_SYSTEM;
 }
 
-#else /* without threads not much to do */
+#else	/* without threads not much to do */
 
 int getaddrinfo_a(int mode, struct gaicb *list[], int nitems, struct sigevent *sevp)
 {
@@ -212,5 +212,5 @@ int getaddrinfo_a(int mode, struct gaicb *list[], int nitems, struct sigevent *s
 	return EAI_SYSTEM;
 }
 
-#endif /* !HAVE_PTHREAD_H */
-#endif /* !HAVE_GETADDRINFO_A */
+#endif	/* !HAVE_PTHREAD_H */
+#endif	/* !HAVE_GETADDRINFO_A */

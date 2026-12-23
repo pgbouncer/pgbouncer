@@ -34,12 +34,12 @@ int posix_memalign(void **ptr_p, size_t align, size_t len)
 
 #ifdef HAVE_MEMALIGN
 	p = memalign(align, len);
-#else /* !HAVE_MEMALIGN */
+#else	/* !HAVE_MEMALIGN */
 #ifdef HAVE_VALLOC
 	/* assuming less than pagesize alignment */
 	p = valloc(len);
-#endif /* !VALLOC */
-#endif /* !MEMALIGN */
+#endif	/* !VALLOC */
+#endif	/* !MEMALIGN */
 
 	*ptr_p = p;
 	if (p)

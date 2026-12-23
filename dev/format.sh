@@ -19,7 +19,7 @@
 
 set -eu
 
-UNCRUSTIFY_VERSION=0.77.1
+UNCRUSTIFY_VERSION=0.84.0
 
 # Run from the repo root regardless of where the script was invoked from, so the
 # globs and the cached ./uncrustify path resolve consistently.

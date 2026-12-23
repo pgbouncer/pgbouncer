@@ -297,7 +297,7 @@ void explicit_bzero(void *buf, size_t len)
 	memset_s(buf, len, 0, len);
 }
 
-#else /* non-win32 */
+#else	/* non-win32 */
 
 /* avoid link-time optimization */
 #if defined(__GNUC__x) || __has_attribute(weak)
@@ -320,7 +320,7 @@ void explicit_bzero(void *buf, size_t len)
 }
 
 #endif
-#endif /* !_WIN32 */
+#endif	/* !_WIN32 */
 
 #ifndef HAVE_BASENAME
 const char *basename(const char *path)
@@ -406,7 +406,7 @@ const char *usual_strerror_r(int e, char *dst, size_t dstlen)
 	FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, e,
 		      MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
 		      dst, dstlen, NULL);
-#else /* !WIN32 */
+#else	/* !WIN32 */
 
 #ifdef STRERROR_R_CHAR_P
 	dst = strerror_r(e, dst, dstlen);
@@ -415,7 +415,7 @@ const char *usual_strerror_r(int e, char *dst, size_t dstlen)
 		strlcpy(dst, "ERR", dstlen);
 #endif
 
-#endif /* !WIN32 */
+#endif	/* !WIN32 */
 
 	return dst;
 }

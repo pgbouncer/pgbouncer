@@ -34,5 +34,5 @@
  */
 int getentropy(void *dst, size_t len);
 
-#endif /* !HAVE_GETENTROPY */
-#endif /* _USUAL_CRYPTO_ENTROPY_H_ */
+#endif	/* !HAVE_GETENTROPY */
+#endif	/* _USUAL_CRYPTO_ENTROPY_H_ */

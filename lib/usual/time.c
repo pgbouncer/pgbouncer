@@ -126,7 +126,7 @@ int gettimeofday(struct timeval *tp, void *tzp)
 	return 0;
 }
 
-#endif /* !HAVE_GETTIMEOFDAY */
+#endif	/* !HAVE_GETTIMEOFDAY */
 
 #ifndef HAVE_GETRUSAGE
 
@@ -144,10 +144,10 @@ int getrusage(int who, struct rusage *r_usage)
 	return 0;
 }
 
-#endif /* !HAVE_GETRUSAGE */
+#endif	/* !HAVE_GETRUSAGE */
 
 
-#endif /* WIN32 */
+#endif	/* WIN32 */
 
 #ifndef HAVE_TIMEGM
 
@@ -184,4 +184,4 @@ time_t timegm(struct tm *tm)
 #endif
 }
 
-#endif /* HAVE_TIMEGM */
+#endif	/* HAVE_TIMEGM */

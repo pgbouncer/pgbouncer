@@ -148,4 +148,4 @@ static inline void statlist_put_after(struct StatList *list, struct List *item, 
 	list->cur_count++;
 }
 
-#endif /* __LIST_H_ */
+#endif	/* __LIST_H_ */

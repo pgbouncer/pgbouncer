@@ -415,7 +415,7 @@ err_inval:
 	return -1;
 }
 
-#endif /* PLPROXY_POLL_COMPAT */
+#endif	/* PLPROXY_POLL_COMPAT */
 
 #ifdef WIN32
 /* create local TCP socket, idea from libevent/Tor */

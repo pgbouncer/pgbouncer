@@ -222,6 +222,53 @@ def test_evict_statement_cache_pipeline_failure(bouncer):
 
 
 @pytest.mark.skipif("not LIBPQ_SUPPORTS_PIPELINING")
+def test_evict_skipped_parse_pipeline_failure(bouncer):
+    """
+    Statements that are both prepared and evicted after an error in the same
+    pipeline never existed on the server, so they should not end up in the
+    server its cache. Statements that were prepared before the pipeline and got
+    evicted in it do still exist, and should be put back.
+    """
+    bouncer.admin("set pool_mode=transaction")
+    bouncer.admin("set default_pool_size=1")
+    bouncer.admin("set max_prepared_statements=2")
+
+    def prepared_on_server(conn):
+        result = conn.pgconn.exec_(
+            b"SELECT statement FROM pg_prepared_statements ORDER BY statement"
+        )
+        assert result.status == pq.ExecStatus.TUPLES_OK
+        return [result.get_value(i, 0) for i in range(result.ntuples)]
+
+    with bouncer.conn() as conn:
+        result = conn.pgconn.prepare(b"before", b"SELECT 'before'")
+        assert result.status == pq.ExecStatus.COMMAND_OK
+
+        conn.pgconn.enter_pipeline_mode()
+        conn.pgconn.send_query_params(b"SELECT 1/0", None)
+        # The server skips all of these. PgBouncer evicts "before", and then
+        # the first ones of these too.
+        for i in range(4):
+            conn.pgconn.send_prepare(b"skipped%d" % i, b"SELECT 'skipped%d'" % i)
+        conn.pgconn.pipeline_sync()
+        statuses = collect_pipeline_results(conn.pgconn)
+        assert statuses[0] == pq.ExecStatus.FATAL_ERROR
+        assert statuses[-1] == pq.ExecStatus.PIPELINE_SYNC
+        conn.pgconn.exit_pipeline_mode()
+
+        assert prepared_on_server(conn) == [b"SELECT 'before'"]
+
+    # Another client should be able to use all of these on the same server
+    with bouncer.conn() as conn:
+        for name in [b"before", b"skipped0", b"skipped1", b"skipped2", b"skipped3"]:
+            result = conn.pgconn.prepare(name, b"SELECT '%s'" % name)
+            assert result.status == pq.ExecStatus.COMMAND_OK
+            result = conn.pgconn.exec_prepared(name, [])
+            assert result.status == pq.ExecStatus.TUPLES_OK, result.error_message
+            assert result.get_value(0, 0) == name
+
+
+@pytest.mark.skipif("not LIBPQ_SUPPORTS_PIPELINING")
 def test_prepared_statement_pipeline(bouncer):
     # Prepare query on the server connection and then disconnect again
     prepared_query = "SELECT 1"

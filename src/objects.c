@@ -1134,13 +1134,28 @@ bool pop_outstanding_request(PgSocket *server, const char types[], bool *skip)
  * Clear all outstanding requests until we reach response of any of the message
  * types in "types". Any Parse or Close statement requests that were still
  * outstanding will be unregistered or re-registered from the server its cache.
+ *
+ * This undoes the newest request first. A statement can be both prepared and
+ * evicted by the requests that we clear. Its Close then has to be undone before
+ * its Parse, otherwise we add back a statement that the server never prepared.
  */
 bool clear_outstanding_requests_until(PgSocket *server, const char types[])
 {
-	struct List *item, *tmp;
-	statlist_for_each_safe(item, &server->outstanding_requests, tmp) {
+	struct List *item, *prev;
+	struct List *last = statlist_last(&server->outstanding_requests);
+
+	statlist_for_each(item, &server->outstanding_requests) {
+		OutstandingRequest *request = container_of(item, OutstandingRequest, node);
+		if (strchr(types, request->type)) {
+			last = item;
+			break;
+		}
+	}
+
+	for (item = last; item && item != &server->outstanding_requests.head; item = prev) {
 		OutstandingRequest *request = container_of(item, OutstandingRequest, node);
 		char type = request->type;
+		prev = item->prev;
 		if (type == PqMsg_Parse && request->server_ps_query_id > 0) {
 			unregister_prepared_statement(server, request->server_ps_query_id);
 			slog_noise(server,
@@ -1161,9 +1176,6 @@ bool clear_outstanding_requests_until(PgSocket *server, const char types[])
 		}
 		statlist_remove(&server->outstanding_requests, item);
 		slab_free(outstanding_request_cache, request);
-
-		if (strchr(types, type))
-			break;
 	}
 	slog_noise(server, "clear_outstanding_requests_until_sync: still outstanding %d", statlist_count(&server->outstanding_requests));
 	return true;

@@ -427,7 +427,7 @@ good:
 	return utctime ? V_ASN1_UTCTIME : V_ASN1_GENERALIZEDTIME;
 }
 
-#endif /* HAVE_ASN1_TIME_PARSE */
+#endif	/* HAVE_ASN1_TIME_PARSE */
 
 int tls_asn1_parse_time(struct tls *ctx, const ASN1_TIME *asn1time, time_t *dst)
 {
@@ -459,7 +459,7 @@ int tls_asn1_parse_time(struct tls *ctx, const ASN1_TIME *asn1time, time_t *dst)
 	return 0;
 }
 
-#else /* !USUAL_LIBSSL_FOR_TLS */
+#else	/* !USUAL_LIBSSL_FOR_TLS */
 
 #include <usual/tls/tls_cert.h>
 
@@ -732,4 +732,4 @@ void tls_cert_free(struct tls_cert *cert)
 }
 
 
-#endif /* !USUAL_LIBSSL_FOR_TLS */
+#endif	/* !USUAL_LIBSSL_FOR_TLS */

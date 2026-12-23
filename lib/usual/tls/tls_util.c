@@ -236,4 +236,4 @@ ssize_t tls_get_connection_info(struct tls *ctx, char *buf, size_t buflen)
 	return snprintf(buf, buflen, "%s/%s%s%s%s", proto, cipher, dh, ocsp_pfx, ocsp_info);
 }
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

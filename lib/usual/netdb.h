@@ -79,6 +79,6 @@ struct gaicb {
  */
 int getaddrinfo_a(int mode, struct gaicb *list[], int nitems, struct sigevent *sevp);
 
-#endif /* HAVE_GETADDRINFO_A */
+#endif	/* HAVE_GETADDRINFO_A */
 
-#endif /* _USUAL_NETDB_H_ */
+#endif	/* _USUAL_NETDB_H_ */

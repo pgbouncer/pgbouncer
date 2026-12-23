@@ -520,7 +520,7 @@ jobs:
 
   format-check:
     name: Formatting & linting
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -538,7 +538,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: uncrustify
-          key: uncrustify-0.77.1-${{ runner.os }}
+          key: uncrustify-0.84.0-${{ runner.os }}
       - name: Run checks
         run: |
           dev/format.sh check

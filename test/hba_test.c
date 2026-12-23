@@ -5,7 +5,6 @@
 #include <usual/logging.h>
 #include <usual/string.h>
 #include <usual/time.h>
-#include <usual/logging.h>
 #include <usual/mbuf.h>
 #include <usual/socket.h>
 #include <usual/err.h>

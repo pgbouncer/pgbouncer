@@ -458,4 +458,4 @@ void tls_config_verify_client_optional(struct tls_config *config)
 	config->verify_client = 2;
 }
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

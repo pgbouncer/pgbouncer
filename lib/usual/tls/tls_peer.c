@@ -77,4 +77,4 @@ time_t tls_peer_cert_notafter(struct tls *ctx)
 	return (ctx->conninfo->notafter);
 }
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

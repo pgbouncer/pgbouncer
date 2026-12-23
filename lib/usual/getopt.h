@@ -50,7 +50,7 @@
 /* Use system getopt */
 #include <getopt.h>
 
-#else /* NEED_USUAL_GETOPT */
+#else	/* NEED_USUAL_GETOPT */
 
 /* avoid name collision */
 #define optarg usual_optarg
@@ -107,6 +107,6 @@ int getopt_long_only(int nargc, char *argv[], const char *options,
 		     const struct option *long_options, int *idx);
 
 
-#endif /* NEED_USUAL_GETOPT */
+#endif	/* NEED_USUAL_GETOPT */
 
-#endif /* !_USUAL_GETOPT_H_ */
+#endif	/* !_USUAL_GETOPT_H_ */

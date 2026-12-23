@@ -45,7 +45,7 @@ uint32_t csrandom_range(uint32_t upper_bound)
 	return arc4random_uniform(upper_bound);
 }
 
-#else /* !HAVE_ARC4RANDOM_BUF */
+#else	/* !HAVE_ARC4RANDOM_BUF */
 
 #define USE_KECCAK
 
@@ -177,4 +177,4 @@ uint32_t csrandom_range(uint32_t upper_bound)
 	}
 }
 
-#endif /* !HAVE_ARC4RANDOM_BUF */
+#endif	/* !HAVE_ARC4RANDOM_BUF */

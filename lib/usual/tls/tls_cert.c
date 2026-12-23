@@ -663,4 +663,4 @@ void tls_cert_free(struct tls_cert *cert)
 	free(cert);
 }
 
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

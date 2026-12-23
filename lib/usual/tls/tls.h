@@ -172,4 +172,4 @@ bool tls_config_equal(struct tls_config *server_connect_conf_left, struct tls_co
 }
 #endif
 
-#endif /* HEADER_TLS_H */
+#endif	/* HEADER_TLS_H */

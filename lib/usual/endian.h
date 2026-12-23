@@ -199,7 +199,7 @@ static inline uint64_t bswap64(uint64_t x)
 /** Convert little-endian 64-bit int to host-endian */
 #define le64toh(x)      bswap64(x)
 
-#else /* !WORDS_BIGENDIAN */
+#else	/* !WORDS_BIGENDIAN */
 
 /** Convert native 16-bit int to big-endian */
 #define htobe16(x)      bswap16(x)
@@ -381,4 +381,4 @@ static inline void h64enc(void *p, uint64_t x)
 /** @} */
 
 
-#endif /* _USUAL_ENDIAN_H_ */
+#endif	/* _USUAL_ENDIAN_H_ */

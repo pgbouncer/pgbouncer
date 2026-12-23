@@ -1260,4 +1260,4 @@ size_t regerror(int err, const regex_t *rx, char *dst, size_t dstlen)
 	return snprintf(dst, dstlen, "%s", s);
 }
 
-#endif /* !USE_SYSTEM_REGEX */
+#endif	/* !USE_SYSTEM_REGEX */

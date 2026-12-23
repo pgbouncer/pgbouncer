@@ -913,7 +913,7 @@ int tls_ocsp_refresh_stapling(struct tls **ocsp_ctx_p, int *async_fd_p, struct t
 	return tls_ocsp_common_query(ocsp_ctx_p, async_fd_p, config, NULL);
 }
 
-#else /* No OCSP */
+#else	/* No OCSP */
 
 void tls_ocsp_info_free(struct tls_ocsp_info *info)
 {
@@ -949,5 +949,5 @@ int tls_ocsp_refresh_stapling(struct tls **ocsp_ctx_p, int *async_fd_p, struct t
 	return TLS_NO_OCSP;
 }
 
-#endif /* OPENSSL_NO_OCSP */
-#endif /* USUAL_LIBSSL_FOR_TLS */
+#endif	/* OPENSSL_NO_OCSP */
+#endif	/* USUAL_LIBSSL_FOR_TLS */

@@ -109,5 +109,5 @@ int pthread_once(pthread_once_t *once, void (*once_func)(void))
 #endif
 
 
-#endif /* win32 */
-#endif /* !HAVE_PTHREAD_H */
+#endif	/* win32 */
+#endif	/* !HAVE_PTHREAD_H */

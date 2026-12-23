@@ -265,6 +265,6 @@ size_t regerror(int err, const regex_t *rx, char *dst, size_t dstlen);
  */
 void regfree(regex_t *rx);
 
-#endif /* !USE_SYSTEM_REGEX */
+#endif	/* !USE_SYSTEM_REGEX */
 
-#endif /* _USUAL_REGEX_H_ */
+#endif	/* _USUAL_REGEX_H_ */

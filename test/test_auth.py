@@ -12,7 +12,6 @@ from .utils import (
     LDAP_SUPPORT,
     LONG_PASSWORD,
     MACOS,
-    PG_SUPPORTS_SCRAM,
     TLS_SUPPORT,
     WINDOWS,
     wait_until,
@@ -138,7 +137,6 @@ def test_auth_query_null_password_is_not_md5(pg, bouncer):
         pg.sql("DROP USER nopwuser")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_auth_query_null_password_is_not_scram(pg, bouncer):
     """
     Regression test for the NULL-password authentication bypass (scram-sha-256).
@@ -307,7 +305,6 @@ def test_md5_server(bouncer):
     run_server_auth_test(bouncer, "p5")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_server(bouncer):
     # good password from ini
     bouncer.test(dbname="p6")
@@ -405,7 +402,6 @@ def test_scram_client(bouncer):
         bouncer.test(user="muser1", password="wrong")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_both(bouncer):
     bouncer.admin(f"set auth_type='scram-sha-256'")
 
@@ -416,7 +412,6 @@ def test_scram_both(bouncer):
     bouncer.test(dbname="p62", user="scramuser1", password="foo")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_both_reauthentication_using_cache(bouncer):
     bouncer.admin(f"set auth_type='scram-sha-256'")
 
@@ -429,7 +424,6 @@ def test_scram_both_reauthentication_using_cache(bouncer):
         bouncer.test(dbname="p62", user="scramuser1", password="foo")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_cached_adhoc_secrets_after_reconnect(bouncer):
     """
     Regression test for issue #1418.
@@ -451,7 +445,6 @@ def test_scram_cached_adhoc_secrets_after_reconnect(bouncer):
     bouncer.test(dbname="p62", user="scramuser3", password="baz")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_passthrough_after_reconnect(bouncer):
     """
     Regression test: SCRAM pass-through with a SCRAM hash in userlist.txt
@@ -476,7 +469,6 @@ def test_scram_passthrough_after_reconnect(bouncer):
     bouncer.test(dbname="p62", user="scramuser1", password="foo")
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_forced_user_with_different_password(bouncer):
     """
     Regression test: wrong SCRAM pass-through with forced user.

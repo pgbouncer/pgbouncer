@@ -19,11 +19,12 @@ def test_logical_rep(bouncer):
         "application_name": "abc",
         "options": "-c enable_seqscan=off",
     }
-    # Starting in PG10 you can do other commands over logical rep connections
-    if PG_MAJOR_VERSION >= 10:
-        bouncer.test(**connect_args)
-        assert bouncer.sql_value("SHOW application_name", **connect_args) == "abc"
-        assert bouncer.sql_value("SHOW enable_seqscan", **connect_args) == "off"
+
+    # Test other commands over logical rep connections
+    bouncer.test(**connect_args)
+    assert bouncer.sql_value("SHOW application_name", **connect_args) == "abc"
+    assert bouncer.sql_value("SHOW enable_seqscan", **connect_args) == "off"
+
     bouncer.sql("IDENTIFY_SYSTEM", **connect_args)
     # Do a normal connection to the same pool, to ensure that that doesn't
     # break anything
@@ -39,11 +40,12 @@ def test_logical_rep_auth_query(bouncer):
         "application_name": "abc",
         "options": "-c enable_seqscan=off",
     }
-    # Starting in PG10 you can do other commands over logical rep connections
-    if PG_MAJOR_VERSION >= 10:
-        bouncer.test(**connect_args)
-        assert bouncer.sql_value("SHOW application_name", **connect_args) == "abc"
-        assert bouncer.sql_value("SHOW enable_seqscan", **connect_args) == "off"
+
+    # Test other commands over logical rep connections
+    bouncer.test(**connect_args)
+    assert bouncer.sql_value("SHOW application_name", **connect_args) == "abc"
+    assert bouncer.sql_value("SHOW enable_seqscan", **connect_args) == "off"
+
     bouncer.sql("IDENTIFY_SYSTEM", **connect_args)
     # Do a normal connection to the same pool, to ensure that that doesn't
     # break anything
@@ -52,9 +54,7 @@ def test_logical_rep_auth_query(bouncer):
 
 
 def test_logical_rep_unprivileged(bouncer):
-    if PG_MAJOR_VERSION < 10:
-        expected_log = "no pg_hba.conf entry for replication connection"
-    elif PG_MAJOR_VERSION < 16:
+    if PG_MAJOR_VERSION < 16:
         expected_log = "must be superuser or replication role to start walsender"
     else:
         expected_log = "permission denied to start WAL sender"
@@ -69,9 +69,6 @@ def test_logical_rep_unprivileged(bouncer):
         bouncer.sql("IDENTIFY_SYSTEM", replication="database")
 
 
-@pytest.mark.skipif(
-    "PG_MAJOR_VERSION < 10", reason="logical replication was introduced in PG10"
-)
 def test_logical_rep_subscriber(bouncer):
     bouncer.admin("set pool_mode=transaction")
 
@@ -173,15 +170,15 @@ def test_physical_rep(bouncer):
         "application_name": "abc",
         "options": "-c enable_seqscan=off",
     }
-    # Starting in PG10 you can do SHOW commands
-    if PG_MAJOR_VERSION >= 10:
-        with pytest.raises(
-            psycopg.errors.FeatureNotSupported,
-            match="cannot execute SQL commands in WAL sender for physical replication",
-        ):
-            bouncer.test(**connect_args)
-        assert bouncer.sql_value("SHOW application_name", **connect_args) == "abc"
-        assert bouncer.sql_value("SHOW enable_seqscan", **connect_args) == "off"
+
+    with pytest.raises(
+        psycopg.errors.FeatureNotSupported,
+        match="cannot execute SQL commands in WAL sender for physical replication",
+    ):
+        bouncer.test(**connect_args)
+    assert bouncer.sql_value("SHOW application_name", **connect_args) == "abc"
+    assert bouncer.sql_value("SHOW enable_seqscan", **connect_args) == "off"
+
     bouncer.sql("IDENTIFY_SYSTEM", **connect_args)
     # Do a normal connection to the same pool, to ensure that that doesn't
     # break anything
@@ -200,7 +197,6 @@ def test_physcal_rep_unprivileged(bouncer):
         bouncer.test(replication="yes")
 
 
-@pytest.mark.skipif("PG_MAJOR_VERSION < 10", reason="pg_receivewal was added in PG10")
 def test_physical_rep_pg_receivewal(bouncer, tmp_path):
     bouncer.default_db = "user_passthrough"
     bouncer.create_physical_replication_slot("test_physical_rep_pg_receivewal")
@@ -254,10 +250,6 @@ def test_physical_rep_pg_basebackup(bouncer, tmp_path):
     print(children)
 
 
-@pytest.mark.skipif(
-    "PG_MAJOR_VERSION < 10",
-    reason="normal SQL commands are only supported in PG10+ on logical replication connections",
-)
 async def test_replication_pool_size(pg, bouncer):
     connect_args = {
         "dbname": "user_passthrough_pool_size2",
@@ -279,10 +271,6 @@ async def test_replication_pool_size(pg, bouncer):
     assert pg.connection_count("p0") == 0
 
 
-@pytest.mark.skipif(
-    "PG_MAJOR_VERSION < 10",
-    reason="normal SQL commands are only supported in PG10+ on logical replication connections",
-)
 async def test_replication_pool_size_mixed_clients(bouncer):
     connect_args = {
         "dbname": "user_passthrough_pool_size2",
@@ -300,10 +288,6 @@ async def test_replication_pool_size_mixed_clients(bouncer):
         bouncer.test(**connect_args, replication="database")
 
 
-@pytest.mark.skipif(
-    "PG_MAJOR_VERSION < 10",
-    reason="normal SQL commands are only supported in PG10+ on logical replication connections",
-)
 async def test_replication_pool_size_over_full_pool(bouncer):
     connect_args = {
         "dbname": "user_passthrough_pool_size2",

@@ -8,7 +8,6 @@ from .utils import (
     LDAP_SUPPORT,
     LINUX,
     LONG_PASSWORD,
-    PG_SUPPORTS_SCRAM,
     TEST_DIR,
     TLS_SUPPORT,
     USE_SUDO,
@@ -123,8 +122,7 @@ def pg(tmp_path_factory, cert_dir):
     pg.nossl_access("all", "trust")
     pg.nossl_access("p4", "password")
     pg.nossl_access("p5", "md5")
-    if PG_SUPPORTS_SCRAM:
-        pg.nossl_access("p6", "scram-sha-256")
+    pg.nossl_access("p6", "scram-sha-256")
     pg.commit_hba()
 
     pg.start()
@@ -155,24 +153,18 @@ def pg(tmp_path_factory, cert_dir):
     pg.sql("create table test_copy(i int)", dbname="p0")
     pg.sql("grant all on table test_copy to public", dbname="p0")
 
-    if PG_SUPPORTS_SCRAM:
-        pg.sql("set password_encryption = 'md5'; create user muser1 password 'foo';")
-        pg.sql("set password_encryption = 'md5'; create user muser2 password 'wrong';")
-        pg.sql("set password_encryption = 'md5'; create user puser1 password 'foo';")
-        pg.sql("set password_encryption = 'md5'; create user puser2 password 'wrong';")
-        pg.sql(
-            "set password_encryption = 'scram-sha-256'; create user scramuser1 password '"
-            "SCRAM-SHA-256$4096:D76gvGUVj9Z4DNiGoabOBg==$RukL0Xo3Ql/2F9FsD7mcQ3GATG2fD3PA71qY1JagGDs=:BhKUwyyivFm7Tq2jDJVXSVRbRDgTWyBilZKgg6DDuYU="
-            "'"
-        )
-        pg.sql(
-            "set password_encryption = 'scram-sha-256'; create user scramuser3 password 'baz';"
-        )
-    else:
-        pg.sql("set password_encryption = 'on'; create user muser1 password 'foo';")
-        pg.sql("set password_encryption = 'on'; create user muser2 password 'wrong';")
-        pg.sql("set password_encryption = 'on'; create user puser1 password 'foo';")
-        pg.sql("set password_encryption = 'on'; create user puser2 password 'wrong';")
+    pg.sql("set password_encryption = 'md5'; create user muser1 password 'foo';")
+    pg.sql("set password_encryption = 'md5'; create user muser2 password 'wrong';")
+    pg.sql("set password_encryption = 'md5'; create user puser1 password 'foo';")
+    pg.sql("set password_encryption = 'md5'; create user puser2 password 'wrong';")
+    pg.sql(
+        "set password_encryption = 'scram-sha-256'; create user scramuser1 password '"
+        "SCRAM-SHA-256$4096:D76gvGUVj9Z4DNiGoabOBg==$RukL0Xo3Ql/2F9FsD7mcQ3GATG2fD3PA71qY1JagGDs=:BhKUwyyivFm7Tq2jDJVXSVRbRDgTWyBilZKgg6DDuYU="
+        "'"
+    )
+    pg.sql(
+        "set password_encryption = 'scram-sha-256'; create user scramuser3 password 'baz';"
+    )
 
     yield pg
 

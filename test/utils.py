@@ -189,8 +189,6 @@ PKT_BUF_SIZE = 4096
 MAX_PASSWORD_LENGTH = get_max_password_length()
 LONG_PASSWORD = "a" * (MAX_PASSWORD_LENGTH - 1)
 
-PG_SUPPORTS_SCRAM = PG_MAJOR_VERSION >= 10
-
 # psycopg.Pipeline.is_supported() does not work on rocky:8 in CI, so we create
 # our own check here that works on all our supported systems
 LIBPQ_SUPPORTS_PIPELINING = psycopg.pq.version() >= 140000
@@ -822,8 +820,7 @@ class Postgres(QueryRunner):
 
             # Make sure there's enough logical replication resources for our
             # tests
-            if PG_MAJOR_VERSION >= 10:
-                pgconf.write("max_logical_replication_workers = 5\n")
+            pgconf.write("max_logical_replication_workers = 5\n")
             pgconf.write("max_wal_senders = 5\n")
             pgconf.write("max_replication_slots = 10\n")
             pgconf.write("max_worker_processes = 20\n")

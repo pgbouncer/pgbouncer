@@ -7,8 +7,6 @@ import pytest
 from .utils import (
     DIRECT_TLS_SUPPORT,
     MACOS,
-    PG_MAJOR_VERSION,
-    PG_SUPPORTS_SCRAM,
     TEST_DIR,
     TLS_SUPPORT,
     WINDOWS,
@@ -44,10 +42,7 @@ def test_server_ssl(pg, bouncer_tls, cert_dir):
     pg.configure("ssl=on")
     root = cert_dir / "TestCA1" / "ca.crt"
     pg.configure(f"ssl_ca_file='{root}'")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
     bouncer_tls.test()
 
 
@@ -57,18 +52,13 @@ def test_server_ssl_set_disable(pg, bouncer_tls, cert_dir):
     pg.configure("ssl=on")
     root = cert_dir / "TestCA1" / "ca.crt"
     pg.configure(f"ssl_ca_file='{root}'")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
 
     bouncer_tls.test()
 
     pg.reset_hba()
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
+    if not WINDOWS:
         bouncer_tls.test()  # connection is still cached
 
     bouncer_tls.admin("reconnect")
@@ -88,19 +78,14 @@ def test_server_ssl_set_enable(pg, bouncer_tls, cert_dir):
     pg.configure("ssl=on")
     root = cert_dir / "TestCA1" / "ca.crt"
     pg.configure(f"ssl_ca_file='{root}'")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
 
     bouncer_tls.test()
 
     pg.nossl_access("all", "reject")
     pg.ssl_access("all", "trust")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
+    if not WINDOWS:
         bouncer_tls.test()  # connection is still cached
 
     bouncer_tls.admin("reconnect")
@@ -124,10 +109,7 @@ def test_server_ssl_verify(pg, bouncer_tls, cert_dir):
     pg.ssl_access("all", "trust")
     pg.configure("ssl=on")
     pg.configure(f"ssl_ca_file='{root}'")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
     with (
         bouncer_tls.log_contains(r"certificate verify failed"),
         pytest.raises(
@@ -153,10 +135,7 @@ def test_server_ssl_auth(pg, bouncer_tls, cert_dir):
     pg.ssl_access("all", "cert")
     pg.configure("ssl=on")
     pg.configure(f"ssl_ca_file='{root}'")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
     bouncer_tls.test()
 
 
@@ -325,7 +304,6 @@ def test_client_ssl_auth(bouncer_tls, cert_dir):
     )
 
 
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_client_ssl_scram(bouncer_tls, cert_dir):
     root = cert_dir / "TestCA1" / "ca.crt"
     key = cert_dir / "TestCA1" / "sites" / "01-localhost.key"
@@ -363,10 +341,7 @@ def test_ssl_replication(pg, bouncer_tls, cert_dir):
     pg.configure("ssl=on")
     pg.configure(f"ssl_ca_file='{root}'")
 
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
 
     # Logical rep
     connect_args = {

@@ -14,7 +14,7 @@ the large packet across the boundary that is needed to reach this path.
 
 import pytest
 
-from .utils import PG_MAJOR_VERSION, TEST_DIR, TLS_SUPPORT, WINDOWS, Bouncer
+from .utils import TEST_DIR, TLS_SUPPORT, Bouncer
 
 if not TLS_SUPPORT:
     pytest.skip(allow_module_level=True)
@@ -73,10 +73,7 @@ def test_tls_login_packet_across_sbuf_boundary(pg, bouncer_tls, cert_dir):
     pg.ssl_access("all", "trust")
     pg.configure("ssl=on")
     pg.configure(f"ssl_ca_file='{cert_dir / 'TestCA1' / 'ca.crt'}'")
-    if PG_MAJOR_VERSION < 10 or WINDOWS:
-        pg.restart()
-    else:
-        pg.reload()
+    pg.reload()
 
     bouncer_tls.admin("set server_tls_sslmode = require")
 

@@ -14,7 +14,6 @@ from .utils import (
     LINUX,
     LONG_PASSWORD,
     PG_MAJOR_VERSION,
-    PG_SUPPORTS_SCRAM,
     PKT_BUF_SIZE,
     USE_UNIX_SOCKETS,
     WINDOWS,
@@ -113,7 +112,6 @@ def test_parameter_status(bouncer, dbname, expected_pool_mode):
 @pytest.mark.parametrize(
     "test_auth_type", ["trust"] if WINDOWS else ["trust", "scram-sha-256"]
 )
-@pytest.mark.skipif("not PG_SUPPORTS_SCRAM")
 def test_scram_server(bouncer, test_auth_type):
     """
     Test that query_wait_notify setting plays nicely with scram-sha-256 authentication.

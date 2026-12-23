@@ -40,7 +40,7 @@ jobs:
   # differs in its matrix, env and trigger.
   linux:
     name: Linux (${{ matrix.name }})
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -165,7 +165,7 @@ jobs:
       github.ref == 'refs/heads/master' ||
       startsWith(github.ref, 'refs/heads/stable-') ||
       contains(github.event.pull_request.labels.*.name, 'ci-full')
-    runs-on: ${{ matrix.runner || 'ubuntu-22.04' }}
+    runs-on: ${{ matrix.runner || 'ubuntu-26.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -181,8 +181,6 @@ jobs:
             scan_build: "yes"
           - name: arm
             runner: ubuntu-24.04-arm
-          - name: ubuntu-2604
-            runner: ubuntu-26.04
     env:
       PGVERSION: "16"
       BUILD_SYSTEM: meson

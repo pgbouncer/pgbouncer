@@ -125,6 +125,9 @@ def test_credentials_slab_size_independent_of_max_password(bouncer):
     slab object size, which used to jump by ~64 KiB in 1.26.0.
     """
     rows = {row["name"]: row for row in bouncer.admin("SHOW MEM", row_factory=dict_row)}
+    if not rows:
+        # Built with -pthread (meson, Windows): _REENTRANT disables the slab list.
+        pytest.skip("SHOW MEM reports no slabs in this build")
     assert rows["user_cache"]["size"] < 1024
     assert rows["credentials_cache"]["size"] < 1024
 

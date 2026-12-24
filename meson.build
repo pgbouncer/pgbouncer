@@ -73,8 +73,6 @@ if c11_flag != ''
   add_project_arguments(c11_flag, language: 'c')
 endif
 
-not_found_dep = dependency('', required: false)
-
 cdata = configuration_data()
 
 # ----------------------------------------------------------------------
@@ -375,15 +373,7 @@ cdata.set('USE_SYSTEMD', systemd.found() ? 1 : false,
 # PAM (mirrors --with-pam)
 # ----------------------------------------------------------------------
 
-# pam/ldap are combo options ('auto'/'enabled'/'disabled') rather than meson
-# `feature`s: the feature accessors (.allowed(), and passing a feature to
-# find_library's `required`) need meson 0.59, newer than our floor. The string
-# compare below reproduces the same semantics on older meson.
-pamopt = get_option('pam')
-pam = not_found_dep
-if pamopt != 'disabled'
-  pam = cc.find_library('pam', required: pamopt == 'enabled', has_headers: ['security/pam_appl.h'])
-endif
+pam = cc.find_library('pam', required: get_option('pam'), has_headers: ['security/pam_appl.h'])
 if pam.found()
   cdata.set('HAVE_PAM', 1, description: 'PAM support.')
   cdata.set('HAVE_SECURITY_PAM_APPL_H', 1)
@@ -393,11 +383,7 @@ endif
 # LDAP (mirrors --with-ldap)
 # ----------------------------------------------------------------------
 
-ldapopt = get_option('ldap')
-ldap = not_found_dep
-if ldapopt != 'disabled'
-  ldap = cc.find_library('ldap', required: ldapopt == 'enabled', has_headers: ['ldap.h'])
-endif
+ldap = cc.find_library('ldap', required: get_option('ldap'), has_headers: ['ldap.h'])
 if ldap.found()
   cdata.set('HAVE_LDAP', 1, description: 'LDAP support.')
   cdata.set('HAVE_LDAP_H', 1)

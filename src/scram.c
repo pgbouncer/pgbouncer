@@ -499,11 +499,11 @@ static bool calculate_client_proof(PgSocket *server,
 		memcpy(ClientKey, credentials->scram_ClientKey, SCRAM_SHA_256_KEY_LEN);
 	} else
 	{
-		rc = pg_saslprep(credentials->passwd, &prep_password);
+		rc = pg_saslprep(credentials_get_passwd(credentials), &prep_password);
 		if (rc == SASLPREP_OOM)
 			goto failed;
 		if (rc != SASLPREP_SUCCESS) {
-			prep_password = strdup(credentials->passwd);
+			prep_password = strdup(credentials_get_passwd(credentials));
 			if (!prep_password)
 				goto failed;
 		}

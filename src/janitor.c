@@ -869,8 +869,14 @@ void kill_database(PgDatabase *db)
 	pktbuf_free(db->startup_params);
 	free(db->host);
 
-	if (db->forced_user_credentials)
+	if (db->forced_user_credentials) {
+		credentials_free_passwd(db->forced_user_credentials);
+		if (db->forced_user_credentials->scram_SaltKey != NULL) {
+			free(db->forced_user_credentials->scram_SaltKey);
+			db->forced_user_credentials->scram_SaltKey = NULL;
+		}
 		slab_free(credentials_cache, db->forced_user_credentials);
+	}
 	free(db->connect_query);
 	if (db->inactive_time) {
 		statlist_remove(&autodatabase_idle_list, &db->head);

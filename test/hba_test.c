@@ -145,8 +145,91 @@ static void hba_test(void)
 		printf("HBA test OK\n");
 }
 
+static void write_file(const char *fn, const char *content)
+{
+	FILE *f = fopen(fn, "w");
+	if (!f)
+		die("hbatest: cannot write %s", fn);
+	if (fputs(content, f) == EOF || fclose(f) != 0)
+		die("hbatest: failed writing %s", fn);
+}
+
+static void hba_test_include_depth(void)
+{
+	struct HBA *hba;
+	struct HBARule *rule;
+	PgAddr pgaddr;
+	char fn[64], body[64];
+	int i;
+
+	if (!pga_pton(&pgaddr, "127.0.0.1", 9999))
+		die("hbatest: invalid addr");
+
+	/* Self-including file must fail cleanly instead of overflowing the stack. */
+	write_file("hba_tmp_self.txt", "@hba_tmp_self.txt\n");
+	write_file("hba_tmp_self.rules", "host all @hba_tmp_self.txt 0.0.0.0/0 trust\n");
+	hba = hba_load_rules("hba_tmp_self.rules", NULL);
+	if (!hba)
+		die("hbatest: hba_load_rules failed on self-include test");
+	rule = hba_eval(hba, &pgaddr, false, REPLICATION_NONE, "db", "alice");
+	if (rule != NULL)
+		errx(1, "HBA self-include rule should have been rejected");
+	hba_free(hba);
+	remove("hba_tmp_self.rules");
+	remove("hba_tmp_self.txt");
+
+	/* Mutual cycle (a -> b -> a) must also fail cleanly. */
+	write_file("hba_tmp_a.txt", "@hba_tmp_b.txt\n");
+	write_file("hba_tmp_b.txt", "@hba_tmp_a.txt\n");
+	write_file("hba_tmp_cycle.rules", "host all @hba_tmp_a.txt 0.0.0.0/0 trust\n");
+	hba = hba_load_rules("hba_tmp_cycle.rules", NULL);
+	if (!hba)
+		die("hbatest: hba_load_rules failed on cycle test");
+	rule = hba_eval(hba, &pgaddr, false, REPLICATION_NONE, "db", "alice");
+	if (rule != NULL)
+		errx(1, "HBA cyclic include rule should have been rejected");
+	hba_free(hba);
+	remove("hba_tmp_cycle.rules");
+	remove("hba_tmp_a.txt");
+	remove("hba_tmp_b.txt");
+
+	/* Nesting depth 10 succeeds; depth 11 is rejected. */
+	write_file("hba_tmp_d10.txt", "alice\n");
+	for (i = 9; i >= 0; i--) {
+		snprintf(fn, sizeof(fn), "hba_tmp_d%d.txt", i);
+		snprintf(body, sizeof(body), "@hba_tmp_d%d.txt\n", i + 1);
+		write_file(fn, body);
+	}
+
+	write_file("hba_tmp_ok.rules", "host all @hba_tmp_d1.txt 0.0.0.0/0 trust\n");
+	hba = hba_load_rules("hba_tmp_ok.rules", NULL);
+	if (!hba)
+		die("hbatest: hba_load_rules failed on depth-10 test");
+	rule = hba_eval(hba, &pgaddr, false, REPLICATION_NONE, "db", "alice");
+	if (!rule || rule->rule_method != AUTH_TYPE_TRUST)
+		errx(1, "HBA depth-10 include should have matched");
+	hba_free(hba);
+
+	write_file("hba_tmp_deep.rules", "host all @hba_tmp_d0.txt 0.0.0.0/0 trust\n");
+	hba = hba_load_rules("hba_tmp_deep.rules", NULL);
+	if (!hba)
+		die("hbatest: hba_load_rules failed on depth-11 test");
+	rule = hba_eval(hba, &pgaddr, false, REPLICATION_NONE, "db", "alice");
+	if (rule != NULL)
+		errx(1, "HBA depth-11 include should have been rejected");
+	hba_free(hba);
+
+	remove("hba_tmp_ok.rules");
+	remove("hba_tmp_deep.rules");
+	for (i = 0; i <= 10; i++) {
+		snprintf(fn, sizeof(fn), "hba_tmp_d%d.txt", i);
+		remove(fn);
+	}
+}
+
 int main(void)
 {
 	hba_test();
+	hba_test_include_depth();
 	return 0;
 }

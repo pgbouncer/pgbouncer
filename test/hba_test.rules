@@ -61,3 +61,8 @@ host		mdb4	muser		all			reject
 # replication
 host		replication	admin	::1/128			trust
 host		db2,replication	admin2	::1/128			trust
+
+# database keywords are plain names in the user field
+host		db	replication		20.0.0.0/8		md5
+host		db	sameuser		21.0.0.0/8		md5
+host		db	samerole,samegroup	22.0.0.0/8		md5

@@ -710,7 +710,7 @@ static bool parse_line(struct HBA *hba, struct Ident *ident, struct TokParser *t
 
 	if (!parse_names(&rule->db_name, tp, true, parent_filename))
 		goto failed;
-	if (!parse_names(&rule->user_name, tp, true, parent_filename))
+	if (!parse_names(&rule->user_name, tp, false, parent_filename))
 		goto failed;
 
 	if (rtype == RULE_LOCAL) {

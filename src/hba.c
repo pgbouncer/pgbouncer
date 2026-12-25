@@ -323,10 +323,12 @@ static void free_parser(struct TokParser *p)
 	p->buf = NULL;
 }
 
-static bool parse_names(struct HBAName *hname, struct TokParser *p, bool is_db, const char *parent_filename);
+#define MAX_INCLUDE_DEPTH 10
+
+static bool parse_names(struct HBAName *hname, struct TokParser *p, bool is_db, const char *parent_filename, int depth);
 static bool parse_ident_name(const char **ident_name, struct TokParser *tp, bool *is_name_all);
 
-static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db)
+static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db, int depth)
 {
 	FILE *f;
 	ssize_t len;
@@ -334,6 +336,11 @@ static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db)
 	size_t buflen = 0;
 	bool ok = false;
 	struct TokParser tp;
+
+	if (depth > MAX_INCLUDE_DEPTH) {
+		log_warning("could not open file \"%s\": maximum nesting depth exceeded", fn);
+		return false;
+	}
 
 	init_parser(&tp);
 
@@ -348,7 +355,7 @@ static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db)
 			break;
 		}
 		parse_from_string(&tp, ln);
-		if (!parse_names(hname, &tp, is_db, fn))
+		if (!parse_names(hname, &tp, is_db, fn, depth))
 			break;
 	}
 	free_parser(&tp);
@@ -373,7 +380,7 @@ static bool parse_ident_name(const char **ident_name, struct TokParser *tp, bool
 	return true;
 }
 
-static bool parse_names(struct HBAName *hname, struct TokParser *tp, bool is_db, const char *parent_filename)
+static bool parse_names(struct HBAName *hname, struct TokParser *tp, bool is_db, const char *parent_filename, int depth)
 {
 	const char *tok;
 	while (1) {
@@ -411,7 +418,7 @@ static bool parse_names(struct HBAName *hname, struct TokParser *tp, bool is_db,
 				fn = path_join_dirname(parent_filename, tok + 1);
 				if (!fn)
 					return false;
-				ok = parse_namefile(hname, fn, is_db);
+				ok = parse_namefile(hname, fn, is_db, depth + 1);
 				free(fn);
 				if (!ok)
 					return false;
@@ -708,9 +715,9 @@ static bool parse_line(struct HBA *hba, struct Ident *ident, struct TokParser *t
 	}
 	rule->rule_type = rtype;
 
-	if (!parse_names(&rule->db_name, tp, true, parent_filename))
+	if (!parse_names(&rule->db_name, tp, true, parent_filename, 0))
 		goto failed;
-	if (!parse_names(&rule->user_name, tp, true, parent_filename))
+	if (!parse_names(&rule->user_name, tp, true, parent_filename, 0))
 		goto failed;
 
 	if (rtype == RULE_LOCAL) {

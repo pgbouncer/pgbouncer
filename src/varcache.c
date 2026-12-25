@@ -375,6 +375,20 @@ void varcache_fill_unset(VarCache *src, PgSocket *dst)
 	}
 }
 
+/* unset a client parameter that still has the default value of the pool */
+void varcache_unset_default(PgSocket *client, const char *key)
+{
+	const struct var_lookup *lk = NULL;
+
+	HASH_FIND_STR(lookup_map, key, lk);
+	if (lk == NULL)
+		return;
+
+	/* equal strings are the same object in vpool */
+	if (get_value(&client->vars, lk) == get_value(&client->pool->orig_vars, lk))
+		varcache_set(&client->vars, key, NULL);
+}
+
 void varcache_clean(VarCache *cache)
 {
 	for (int i = 0; i < num_var_cached; i++) {

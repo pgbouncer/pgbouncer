@@ -98,3 +98,10 @@ trust		db		admin2		::1	replication
 trust		replication	admin2		::1	replication
 trust		db2		admin2		::1
 reject		replication	admin2		::1
+
+# database keywords are plain names in the user field
+md5		db		replication	20.0.0.1
+md5		db		sameuser	21.0.0.1
+reject		db		db		21.0.0.1
+md5		db		samerole	22.0.0.1
+md5		db		samegroup	22.0.0.1

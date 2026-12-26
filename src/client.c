@@ -1300,6 +1300,10 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 	case PKT_SSLREQ:
 		slog_noise(client, "C: req SSL");
 
+		if (client->startup_message_received) {
+			disconnect_client(client, true, "SSL req after startup pkt");
+			return false;
+		}
 		if (client->sbuf.tls) {
 			disconnect_client(client, false, "SSL req inside SSL");
 			return false;

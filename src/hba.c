@@ -323,10 +323,10 @@ static void free_parser(struct TokParser *p)
 	p->buf = NULL;
 }
 
-static bool parse_names(struct HBAName *hname, struct TokParser *p, bool is_db, const char *parent_filename);
+static bool parse_names(struct HBAName *hname, struct TokParser *p, bool is_db, const char *parent_filename, bool *fatal);
 static bool parse_ident_name(const char **ident_name, struct TokParser *tp, bool *is_name_all);
 
-static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db)
+static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db, bool *fatal)
 {
 	FILE *f;
 	ssize_t len;
@@ -339,6 +339,8 @@ static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db)
 
 	f = fopen(fn, "r");
 	if (!f) {
+		log_error("could not open hba include file %s: %s", fn, strerror(errno));
+		*fatal = true;
 		return false;
 	}
 	for (;;) {
@@ -348,7 +350,7 @@ static bool parse_namefile(struct HBAName *hname, const char *fn, bool is_db)
 			break;
 		}
 		parse_from_string(&tp, ln);
-		if (!parse_names(hname, &tp, is_db, fn))
+		if (!parse_names(hname, &tp, is_db, fn, fatal))
 			break;
 	}
 	free_parser(&tp);
@@ -373,7 +375,7 @@ static bool parse_ident_name(const char **ident_name, struct TokParser *tp, bool
 	return true;
 }
 
-static bool parse_names(struct HBAName *hname, struct TokParser *tp, bool is_db, const char *parent_filename)
+static bool parse_names(struct HBAName *hname, struct TokParser *tp, bool is_db, const char *parent_filename, bool *fatal)
 {
 	const char *tok;
 	while (1) {
@@ -411,7 +413,7 @@ static bool parse_names(struct HBAName *hname, struct TokParser *tp, bool is_db,
 				fn = path_join_dirname(parent_filename, tok + 1);
 				if (!fn)
 					return false;
-				ok = parse_namefile(hname, fn, is_db);
+				ok = parse_namefile(hname, fn, is_db, fatal);
 				free(fn);
 				if (!ok)
 					return false;
@@ -679,7 +681,7 @@ failed:
 	return false;
 }
 
-static bool parse_line(struct HBA *hba, struct Ident *ident, struct TokParser *tp, int linenr, const char *parent_filename)
+static bool parse_line(struct HBA *hba, struct Ident *ident, struct TokParser *tp, int linenr, const char *parent_filename, bool *fatal)
 {
 	const char *addr = NULL, *mask = NULL;
 	enum RuleType rtype;
@@ -708,9 +710,9 @@ static bool parse_line(struct HBA *hba, struct Ident *ident, struct TokParser *t
 	}
 	rule->rule_type = rtype;
 
-	if (!parse_names(&rule->db_name, tp, true, parent_filename))
+	if (!parse_names(&rule->db_name, tp, true, parent_filename, fatal))
 		goto failed;
-	if (!parse_names(&rule->user_name, tp, true, parent_filename))
+	if (!parse_names(&rule->user_name, tp, true, parent_filename, fatal))
 		goto failed;
 
 	if (rtype == RULE_LOCAL) {
@@ -887,13 +889,19 @@ struct HBA *hba_load_rules(const char *fn, struct Ident *ident)
 	}
 
 	for (linenr = 1; ; linenr++) {
+		bool fatal = false;
 		len = getline(&ln, &lnbuf, f);
 		if (len < 0)
 			break;
 		parse_from_string(&tp, ln);
-		if (!parse_line(hba, ident, &tp, linenr, fn)) {
+		if (!parse_line(hba, ident, &tp, linenr, fn, &fatal)) {
 			/* Tell the admin where to look for the problem. */
 			log_warning("could not parse hba config line %d", linenr);
+			if (fatal) {
+				hba_free(hba);
+				hba = NULL;
+				break;
+			}
 			/* Ignore line, but parse to the end. */
 			continue;
 		}

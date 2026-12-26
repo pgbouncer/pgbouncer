@@ -717,6 +717,7 @@ static void disable_users(void)
 bool load_auth_file(const char *fn)
 {
 	char *user, *password, *buf, *p;
+	bool ok = true;
 
 	/* No file to load? */
 	if (fn == NULL)
@@ -747,17 +748,23 @@ bool load_auth_file(const char *fn)
 		/* start of line */
 		if (*p != '"') {
 			log_error("broken auth file");
-			break;
+			ok = false;
+			while (*p && *p != '\n') p++;
+			continue;
 		}
 		user = ++p;
 		p = find_quote(p, false);
 		if (*p != '"') {
 			log_error("broken auth file");
-			break;
+			ok = false;
+			while (*p && *p != '\n') p++;
+			continue;
 		}
 		if (p - user >= MAX_USERNAME) {
 			log_error("username too long in auth file");
-			break;
+			ok = false;
+			while (*p && *p != '\n') p++;
+			continue;
 		}
 		*p++ = 0;	/* tag username end */
 
@@ -765,17 +772,23 @@ bool load_auth_file(const char *fn)
 		p = find_quote(p, true);
 		if (*p != '"') {
 			log_error("broken auth file");
-			break;
+			ok = false;
+			while (*p && *p != '\n') p++;
+			continue;
 		}
 		password = ++p;
 		p = find_quote(p, false);
 		if (*p != '"') {
 			log_error("broken auth file");
-			break;
+			ok = false;
+			while (*p && *p != '\n') p++;
+			continue;
 		}
 		if (p - password >= MAX_PASSWORD) {
 			log_error("password too long in auth file");
-			break;
+			ok = false;
+			while (*p && *p != '\n') p++;
+			continue;
 		}
 		*p++ = 0;	/* tag password end */
 
@@ -787,5 +800,5 @@ bool load_auth_file(const char *fn)
 	}
 	free(buf);
 
-	return true;
+	return ok;
 }

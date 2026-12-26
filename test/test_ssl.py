@@ -77,8 +77,8 @@ def test_server_ssl_set_disable(pg, bouncer_tls, cert_dir):
         match="no pg_hba.conf entry for .*, (SSL encryption|SSL on)",
     ):
         bouncer_tls.test()
-    # XXX: It would be nice if this reset server_login_retry, but it currently
-    # doesn't. So we have server_login_retry=1 in the ini file.
+    # Changing a TLS setting resets the server_login_retry backoff
+    bouncer_tls.admin("set server_login_retry = 30")
     bouncer_tls.admin("set server_tls_sslmode = disable")
     bouncer_tls.test()
 
@@ -110,8 +110,8 @@ def test_server_ssl_set_enable(pg, bouncer_tls, cert_dir):
     ):
         bouncer_tls.test()
 
-    # XXX: It would be nice if this reset server_login_retry, but it currently
-    # doesn't. So we have server_login_retry=1 in the ini file.
+    # Changing a TLS setting resets the server_login_retry backoff
+    bouncer_tls.admin("set server_login_retry = 30")
     bouncer_tls.admin("set server_tls_sslmode = require")
     bouncer_tls.test()
 

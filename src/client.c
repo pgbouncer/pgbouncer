@@ -164,7 +164,7 @@ bool sending_auth_query(PgSocket *client)
 	return client->wait_for_user_conn || client->wait_for_user;
 }
 
-static void start_auth_query(PgSocket *client, const char *username)
+static void start_auth_query(PgSocket *client, const char *username, PgCredentials *auth_creds)
 {
 	int res;
 	PktBuf *buf;
@@ -174,7 +174,7 @@ static void start_auth_query(PgSocket *client, const char *username)
 	PgDatabase *auth_db = prepare_auth_database(client);
 	if (!auth_db)
 		return;
-	client->pool = get_pool(auth_db, client->db->auth_user_credentials);
+	client->pool = get_pool(auth_db, auth_creds);
 	if (!client->pool) {
 		disconnect_client(client, true, "no memory for authentication pool");
 		return;
@@ -631,19 +631,20 @@ bool set_pool(PgSocket *client, const char *dbname, const char *username)
 			 * an auth_query.  If no auth_user is set for the db,
 			 * see if the global auth_user is set and use that.
 			 */
-			if (!client->db->auth_user_credentials && cf_auth_user) {
-				client->db->auth_user_credentials = find_or_add_new_global_credentials(cf_auth_user, "");
-				if (client->db->auth_user_credentials == NULL) {
+			PgCredentials *auth_creds = client->db->auth_user_credentials;
+			if (!auth_creds && cf_auth_user) {
+				auth_creds = find_or_add_new_global_credentials(cf_auth_user, "");
+				if (auth_creds == NULL) {
 					slog_error(client, "set_pool(): failed to allocate a new global credentials");
 					disconnect_client(client, true, "bouncer resources exhaustion");
 					return false;
 				}
 			}
-			if (client->db->auth_user_credentials) {
+			if (auth_creds) {
 				if (client->db->fake) {
 					slog_debug(client, "not running auth_query because database is fake");
 				} else {
-					start_auth_query(client, username);
+					start_auth_query(client, username, auth_creds);
 					return false;
 				}
 			}

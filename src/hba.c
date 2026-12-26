@@ -533,12 +533,13 @@ static bool parse_map_definition(struct HBARule *rule, struct Ident *ident, stru
 
 	val++;
 
-	next_token(tp);
-
 	if (!match_map(rule, ident, val)) {
 		log_warning("hba line %d: Ident map %s is not found in ident config file", linenr, val);
 		return false;
 	}
+
+	/* val points into the token buffer, which next_token() may overwrite or reallocate */
+	next_token(tp);
 
 	return true;
 }

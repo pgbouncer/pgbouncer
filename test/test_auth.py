@@ -1144,6 +1144,24 @@ def test_client_hba_cert(bouncer, cert_dir):
 
 
 @pytest.mark.skipif("WINDOWS", reason="Windows does not have peer authentication")
+@pytest.mark.parametrize("extra", ["foobar", "a" * 100], ids=["short", "long"])
+def test_ident_map_trailing_token(bouncer, extra):
+    """An HBA line with a token after map= is rejected because of that token"""
+    ident_conf_file = bouncer.config_dir / "ident.conf"
+    hba_conf_file = bouncer.config_dir / "hba.conf"
+
+    ident_conf_file.write_text("mymap someuser postgres\n")
+    hba_conf_file.write_text(f"local all all peer map=mymap {extra}\n")
+
+    bouncer.write_ini("auth_type = hba")
+    bouncer.write_ini(f"auth_hba_file = {hba_conf_file}")
+    bouncer.write_ini(f"auth_ident_file = {ident_conf_file}")
+
+    with bouncer.log_contains("hba line 1: unsupported parameters"):
+        bouncer.admin("reload")
+
+
+@pytest.mark.skipif("WINDOWS", reason="Windows does not have peer authentication")
 def test_peer_auth_ident_map(bouncer):
     cur_user = getpass.getuser()
 

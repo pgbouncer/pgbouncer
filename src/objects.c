@@ -959,6 +959,9 @@ bool find_server(PgSocket *client)
 	 * connections, e.g. they also use a completely different user.
 	 */
 	if (server && !sending_auth_query(client)) {
+		/* tag_pool_dirty() unsets a default that might have changed */
+		varcache_fill_unset(&pool->orig_vars, client);
+
 		res = varcache_apply(server, client, &varchange);
 		if (!res) {
 			disconnect_server(server, true, "var change failed");
@@ -2387,7 +2390,7 @@ static void tag_dirty(PgSocket *sk)
 void tag_pool_dirty(PgPool *pool)
 {
 	struct List *item, *tmp;
-	struct PgSocket *server;
+	struct PgSocket *server, *client;
 	PktBuf *msg;
 
 	/*
@@ -2404,6 +2407,21 @@ void tag_pool_dirty(PgPool *pool)
 		pool->welcome_msg = NULL;
 	}
 	pool->welcome_msg_ready = false;
+
+	/*
+	 * New servers might log in as a different user. Clients that still have
+	 * the old login user as session_authorization have to follow, because
+	 * only a superuser can SET it to anything other than the login user. So
+	 * unset it here, find_server() fills in the new default.
+	 */
+	statlist_for_each(item, &pool->active_client_list) {
+		client = container_of(item, PgSocket, head);
+		varcache_unset_default(client, "session_authorization");
+	}
+	statlist_for_each(item, &pool->waiting_client_list) {
+		client = container_of(item, PgSocket, head);
+		varcache_unset_default(client, "session_authorization");
+	}
 
 	/* drop all existing servers ASAP */
 	for_each_server(pool, tag_dirty);

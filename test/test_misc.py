@@ -1261,3 +1261,74 @@ async def test_session_authorization_tracked(bouncer):
         cur1.execute("RESET SESSION AUTHORIZATION")
         assert cur1.execute("SHOW session_authorization").fetchone()[0] == "pswcheck"
         assert cur2.execute("SHOW session_authorization").fetchone()[0] == "pswcheck"
+
+
+def test_session_authorization_forced_user_change(bouncer):
+    """Test that connected clients survive a change of the forced user.
+
+    A client that did not run SET SESSION AUTHORIZATION should follow the new
+    login user. Setting session_authorization to the old login user is only
+    allowed for superusers.
+    """
+    with bouncer.ini_path.open() as f:
+        config = f.read()
+    new_config = config.replace("dbname=p1 user=bouncer", "dbname=p1 user=someuser")
+
+    with bouncer.cur(dbname="p1") as cur:
+        assert cur.execute("SELECT session_user").fetchone()[0] == "bouncer"
+        with bouncer.run_with_config(new_config):
+            assert cur.execute("SELECT session_user").fetchone()[0] == "someuser"
+        assert cur.execute("SELECT session_user").fetchone()[0] == "bouncer"
+
+
+def test_session_authorization_forced_superuser_change(bouncer):
+    """Test that SET SESSION AUTHORIZATION survives a change of the forced user.
+
+    Only the clients that did not run it should follow the new login user.
+    """
+    with bouncer.ini_path.open() as f:
+        config = f.read()
+    old_config, new_config = (
+        config.replace("dbname=p1 user=bouncer", f"dbname=p1 pool_size=1 user={user}")
+        for user in ("pswcheck", "pswcheck_not_in_auth_file")
+    )
+
+    with (
+        bouncer.run_with_config(old_config),
+        bouncer.cur(dbname="p1") as cur1,
+        bouncer.cur(dbname="p1") as cur2,
+    ):
+        cur1.execute("SET SESSION AUTHORIZATION someuser")
+        assert cur2.execute("SELECT session_user").fetchone()[0] == "pswcheck"
+
+        with bouncer.run_with_config(new_config):
+            new_user = "pswcheck_not_in_auth_file"
+            assert cur1.execute("SELECT session_user").fetchone()[0] == "someuser"
+            assert cur2.execute("SELECT session_user").fetchone()[0] == new_user
+            assert cur1.execute("SELECT session_user").fetchone()[0] == "someuser"
+
+            cur1.execute("RESET SESSION AUTHORIZATION")
+            assert cur1.execute("SELECT session_user").fetchone()[0] == new_user
+            assert cur2.execute("SELECT session_user").fetchone()[0] == new_user
+
+
+def test_session_authorization_connect_query(bouncer):
+    """Test that connect_query can change session_authorization.
+
+    The client did not change it itself, so it should not be reset to the login
+    user, also not when the forced user changes.
+    """
+    with bouncer.ini_path.open() as f:
+        config = f.read()
+    old_config, new_config = (
+        config.replace(
+            "dbname=p1 user=bouncer",
+            f"dbname=p1 user={user} connect_query='SET SESSION AUTHORIZATION someuser'",
+        )
+        for user in ("pswcheck", "pswcheck_not_in_auth_file")
+    )
+
+    with bouncer.run_with_config(old_config), bouncer.cur(dbname="p1") as cur:
+        assert cur.execute("SELECT session_user").fetchone()[0] == "someuser"
+        with bouncer.run_with_config(new_config):
+            assert cur.execute("SELECT session_user").fetchone()[0] == "someuser"

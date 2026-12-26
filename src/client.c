@@ -1371,17 +1371,20 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 
 			if (!client->scram_state.server_nonce) {
 				/* process as SASLInitialResponse */
-				if (!mbuf_get_string(&pkt->data, &mech))
+				if (!mbuf_get_string(&pkt->data, &mech)) {
+					disconnect_client(client, true, "malformed SASLInitialResponse message");
 					return false;
+				}
 				slog_debug(client, "C: selected SASL mechanism: %s", mech);
 				if (strcmp(mech, "SCRAM-SHA-256") != 0) {
 					disconnect_client(client, true, "client selected an invalid SASL authentication mechanism");
 					return false;
 				}
-				if (!mbuf_get_uint32be(&pkt->data, &length))
+				if (!mbuf_get_uint32be(&pkt->data, &length)
+				    || !mbuf_get_bytes(&pkt->data, length, &data)) {
+					disconnect_client(client, true, "malformed SASLInitialResponse message");
 					return false;
-				if (!mbuf_get_bytes(&pkt->data, length, &data))
-					return false;
+				}
 				if (!scram_client_first(client, length, data)) {
 					disconnect_client(client, true, "SASL authentication failed");
 					return false;
@@ -1473,6 +1476,9 @@ static bool handle_client_startup(PgSocket *client, PktHdr *pkt)
 					disconnect_client(client, true, "password authentication failed");
 					return false;
 				}
+			} else {
+				disconnect_client(client, true, "malformed PasswordMessage");
+				return false;
 			}
 		}
 		break;

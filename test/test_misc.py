@@ -640,6 +640,41 @@ def test_second_startup_message_rejected(bouncer, database):
             assert b"client re-sent startup pkt" in message
 
 
+@pytest.mark.parametrize(
+    ("auth_type", "payload", "error"),
+    [
+        ("plain", b"no terminator", b"malformed PasswordMessage"),
+        ("scram-sha-256", b"SCRAM", b"malformed SASLInitialResponse message"),
+        (
+            "scram-sha-256",
+            b"SCRAM-SHA-256\0\0",
+            b"malformed SASLInitialResponse message",
+        ),
+        (
+            "scram-sha-256",
+            b"SCRAM-SHA-256\0" + struct.pack("!I", 100) + b"n,,",
+            b"malformed SASLInitialResponse message",
+        ),
+    ],
+)
+def test_malformed_password_message(bouncer, auth_type, payload, error):
+    # These used to be ignored, leaving the client waiting for a reply.
+    bouncer.admin(f"set auth_type = '{auth_type}'")
+
+    with socket.create_connection((bouncer.host, bouncer.port)) as sock:
+        sock.settimeout(5)
+        sock.sendall(_startup_packet(b"puser1", b"p0"))
+        with sock.makefile("rb") as stream:
+            message_type, _ = _read_message(stream)
+            assert message_type == b"R"
+
+            sock.sendall(b"p" + struct.pack("!I", len(payload) + 4) + payload)
+            message_type, message = _read_message(stream)
+            assert message_type == b"E"
+            assert error in message
+            assert stream.read(1) == b""
+
+
 def test_copy_data_outside_copy_after_query_completes(bouncer):
     # CopyData outside of COPY is forwarded to the server without being
     # tracked as an outstanding request. In transaction pooling the

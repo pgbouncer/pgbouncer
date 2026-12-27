@@ -170,6 +170,7 @@ header_checks = [
   'sys/uio.h',
   'sys/un.h',
   'sys/wait.h',
+  'uchar.h',
   'unistd.h',
   'xlocale.h',
 ]

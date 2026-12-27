@@ -9,6 +9,11 @@ set -eu
 # The files are not taken verbatim.  Especially the header file
 # includes are adjusted.  So go through the changes with "git add -p"
 # or similar after this.
+#
+# MD5 and SHA1 support is intentionally left out, since SCRAM only
+# needs SHA-256.  So md5.c, sha1.c, and their headers are not imported,
+# and the references to them in cryptohash.h, cryptohash.c, and hmac.c
+# need to be removed again after each import.
 
 pgsrcdir=$1
 

@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
+from psycopg.rows import dict_row
 
 from .utils import USE_SUDO
 
@@ -626,6 +627,68 @@ async def test_server_login_retry(pg, bouncer):
                 bouncer.atest(connect_timeout=10),
                 pg.delayed_start(1),
             )
+
+
+async def test_server_login_retry_after_connect_string_change(pg, bouncer):
+    """Test that a login closed by a changed connect string is not a failure.
+
+    The next login must start at once instead of after server_login_retry, and
+    a client that sends a query while it is in progress must not get the cached
+    error. Both connect strings block the login on an advisory lock, so the test
+    controls when each login can finish.
+    """
+    bouncer.write_ini("server_login_retry = 30")
+    with bouncer.ini_path.open() as f:
+        config = f.read()
+    old_config, new_config = (
+        config.replace(
+            "dbname=p1 user=bouncer",
+            "dbname=p1 user=bouncer pool_size=1"
+            f" connect_query='SELECT pg_advisory_xact_lock({key})'",
+        )
+        for key in (1, 2)
+    )
+    queries = []
+
+    async def pool_p1():
+        pools = await bouncer.aadmin("SHOW POOLS", row_factory=dict_row)
+        return next(p for p in pools if p["database"] == "p1")
+
+    async def change_connect_string_during_login(first, second, lock):
+        lock.execute("SELECT pg_advisory_lock(1), pg_advisory_lock(2)")
+        queries.append(asyncio.ensure_future(first.execute("SELECT 1")))
+        while not queries[0].done() and (await pool_p1())["sv_login"] == 0:
+            await asyncio.sleep(0.1)
+
+        with (
+            bouncer.log_contains("connect string changed", times=1),
+            bouncer.run_with_config(new_config),
+        ):
+            queries.append(asyncio.ensure_future(second.execute("SELECT 1")))
+            while (
+                not any(q.done() for q in queries)
+                and (await pool_p1())["cl_waiting"] < 2
+            ):
+                await asyncio.sleep(0.1)
+            lock.execute("SELECT pg_advisory_unlock_all()")
+            await asyncio.gather(*queries)
+
+    async with (
+        bouncer.acur(dbname="p1") as first,
+        bouncer.acur(dbname="p1") as second,
+    ):
+        with (
+            pg.cur(dbname="p1") as lock,
+            bouncer.run_with_config(old_config),
+        ):
+            try:
+                await asyncio.wait_for(
+                    change_connect_string_during_login(first, second, lock), 20
+                )
+            finally:
+                for query in queries:
+                    query.cancel()
+                await asyncio.gather(*queries, return_exceptions=True)
 
 
 def test_server_connect_timeout_establish(pg, bouncer):

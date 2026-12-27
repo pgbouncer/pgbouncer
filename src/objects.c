@@ -2414,6 +2414,10 @@ void tag_pool_dirty(PgPool *pool)
 		disconnect_server(server, true, "connect string changed");
 	}
 
+	/* closing those logins is not a login failure, allow a fresh attempt */
+	pool->last_login_failed = false;
+	pool->last_connect_failed = false;
+
 	msg = new_welcome_msg();
 	if (!msg)
 		return;

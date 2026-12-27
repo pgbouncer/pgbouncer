@@ -775,7 +775,10 @@ If login to the server failed, because of failure to connect or from
 authentication, the pooler waits this much before retrying to connect.
 During the waiting interval, new clients trying to connect to the
 failing server will get an error immediately without another
-connection attempt. [seconds]
+connection attempt. The wait ends early on `RECONNECT`, when the server
+TLS settings change, and when a reload changes how a database connects
+(for example its host, port, user or `connect_query`). A change of only
+the password does not end the wait. [seconds]
 
 The purpose of this behavior is that clients don't unnecessarily queue
 up waiting for a server connection to become available if the server

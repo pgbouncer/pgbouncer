@@ -30,6 +30,8 @@ Specifies the PID file. Without `pidfile` set, daemonization (`-d`) is not allow
 
 Default: not set
 
+Restart: yes
+
 ### listen_addr
 
 Specifies a list (comma-separated) of addresses where to listen for TCP connections.
@@ -40,11 +42,15 @@ Addresses can be specified numerically (IPv4/IPv6) or by name.
 
 Default: not set
 
+Restart: yes
+
 ### listen_port
 
 Which port to listen on. Applies to both TCP and Unix sockets.
 
 Default: 6432
+
+Restart: yes
 
 ### unix_socket_dir
 
@@ -56,6 +62,8 @@ Windows).
 
 Default: `/tmp` (empty on Windows)
 
+Restart: yes
+
 ### unix_socket_mode
 
 File system mode for Unix socket.
@@ -63,6 +71,8 @@ Ignored for sockets in the abstract namespace.
 Not supported on Windows.
 
 Default: 0777
+
+Restart: yes
 
 ### unix_socket_group
 
@@ -72,6 +82,8 @@ Not supported on Windows.
 
 Default: not set
 
+Restart: yes
+
 ### user
 
 If set, specifies the Unix user to change to after startup. Works only if
@@ -79,6 +91,8 @@ PgBouncer is started as root or if it's already running as the given user.
 Not supported on Windows.
 
 Default: not set
+
+Restart: yes
 
 ### pool_mode
 
@@ -285,6 +299,8 @@ supported by `track_extra_parameters`. However, it's not possible to include
 
 Default: empty
 
+Restart: yes
+
 ### ignore_startup_parameters
 
 By default, PgBouncer allows only parameters it can keep track of in startup
@@ -333,6 +349,8 @@ protocol will stay working.
 
 Default: 0
 
+Restart: yes
+
 ### application_name_add_host
 
 Add the client host address and port to the application name setting set on
@@ -355,9 +373,13 @@ Used on win32 service registration.
 
 Default: `pgbouncer`
 
+Restart: yes
+
 ### job_name
 
 Alias for `service_name`.
+
+Restart: yes
 
 ### stats_period
 
@@ -861,6 +883,8 @@ syntax and directives.
 
 Default: empty (use operating system defaults)
 
+Restart: yes
+
 ### query_wait_notify
 
 Time that a client will be queued for before
@@ -1140,6 +1164,8 @@ large.
 
 Default: 4096
 
+Restart: yes
+
 ### max_packet_size
 
 Maximum size for PostgreSQL packets that PgBouncer allows through.  One packet
@@ -1154,6 +1180,8 @@ attempts are kept in the queue.  When the queue is full, further new
 connections are dropped.
 
 Default: 128
+
+Restart: yes
 
 ### sbuf_loopcnt
 
@@ -1198,6 +1226,8 @@ There's also an example that uses peering and so_reuseport in the example
 section of these docs.
 
 Default: 0
+
+Restart: yes
 
 ### tcp_defer_accept
 

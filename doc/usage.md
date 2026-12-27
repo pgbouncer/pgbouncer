@@ -819,6 +819,8 @@ The PgBouncer process will reload its configuration files and update
 changeable settings.  This includes the main configuration file as
 well as the files specified by the settings `auth_file` and
 `auth_hba_file`.
+Settings marked "Restart: yes" in **pgbouncer(5)** keep their old
+value, and a changed value is reported in the log.
 
 PgBouncer notices when a configuration file reload changes the
 connection parameters of a database definition.  An existing server

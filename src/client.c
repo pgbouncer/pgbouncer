@@ -101,7 +101,7 @@ static bool check_client_passwd(PgSocket *client, const char *passwd)
 			return false;
 		}
 	case AUTH_TYPE_MD5: {
-		char *stored_passwd;
+		const char *stored_passwd;
 		char md5[MD5_PASSWD_LEN + 1];
 
 		if (strlen(passwd) != MD5_PASSWD_LEN)
@@ -655,6 +655,7 @@ bool set_pool(PgSocket *client, const char *dbname, const char *username)
 				disconnect_client(client, true, "bouncer resources exhaustion");
 				return false;
 			}
+			init_credentials(client->login_user_credentials);
 
 			/*
 			 * For users that we are already tracking, we want to
@@ -688,6 +689,7 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 	uint32_t length;
 	const char *username, *password;
 	PgCredentials credentials;
+	char passwd[MAX_PASSWORD];
 	PgSocket *server = client->link;
 
 	switch (pkt->type) {
@@ -702,7 +704,7 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		}
 		break;
 	case PqMsg_DataRow:
-		memset(&credentials, 0, sizeof(credentials));
+		init_credentials(&credentials);
 		if (!mbuf_get_uint16be(&pkt->data, &columns)) {
 			disconnect_server(server, false, "bad packet");
 			return false;
@@ -749,12 +751,13 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 				return false;
 			}
 		}
-		if (sizeof(credentials.passwd) - 1 < length)
-			length = sizeof(credentials.passwd) - 1;
-		memcpy(credentials.passwd, password, length);
+		if (sizeof(passwd) - 1 < length)
+			length = sizeof(passwd) - 1;
+		memcpy(passwd, password, length);
+		passwd[length] = '\0';
 
 		slog_debug(client, "successfully parsed auth_query response for user %s", credentials.name);
-		client->login_user_credentials = add_dynamic_credentials(client->db, credentials.name, credentials.passwd);
+		client->login_user_credentials = add_dynamic_credentials(client->db, credentials.name, passwd);
 		if (!check_user_connection_count(client)) {
 			return false;
 		}

@@ -151,7 +151,25 @@ static int credentials_node_cmp(uintptr_t userptr, struct AANode *node)
 static void credentials_node_release(struct AANode *node, void *arg)
 {
 	PgCredentials *user = container_of(node, PgCredentials, tree_node);
-	slab_free(credentials_cache, user);
+	free_credentials(user);
+}
+
+static void construct_credentials(void *obj)
+{
+	init_credentials(obj);
+}
+
+/* free the password of credentials kept in a tree, for usage with aatree_walk */
+static void release_tree_credentials_passwd(struct AANode *node, void *arg)
+{
+	release_credentials_passwd(container_of(node, PgCredentials, tree_node));
+}
+
+static void construct_global_user(void *obj)
+{
+	PgGlobalUser *user = obj;
+	memset(user, 0, sizeof(*user));
+	init_credentials(&user->credentials);
 }
 
 /* initialization before config loading */
@@ -159,8 +177,8 @@ void init_objects(void)
 {
 	aatree_init(&user_tree, global_user_node_cmp, NULL);
 	aatree_init(&pam_user_tree, credentials_node_cmp, NULL);
-	user_cache = slab_create("user_cache", sizeof(PgGlobalUser), 0, NULL, USUAL_ALLOC);
-	credentials_cache = slab_create("credentials_cache", sizeof(PgCredentials), 0, NULL, USUAL_ALLOC);
+	user_cache = slab_create("user_cache", sizeof(PgGlobalUser), 0, construct_global_user, USUAL_ALLOC);
+	credentials_cache = slab_create("credentials_cache", sizeof(PgCredentials), 0, construct_credentials, USUAL_ALLOC);
 	db_cache = slab_create("db_cache", sizeof(PgDatabase), 0, NULL, USUAL_ALLOC);
 	peer_cache = slab_create("peer_cache", sizeof(PgDatabase), 0, NULL, USUAL_ALLOC);
 	peer_pool_cache = slab_create("peer_pool_cache", sizeof(PgPool), 0, NULL, USUAL_ALLOC);
@@ -503,12 +521,76 @@ PgDatabase *register_auto_database(const char *name)
 	return db;
 }
 
+/*
+ * Shared empty password. PgCredentials->passwd points here whenever no
+ * password is stored, so it is never NULL and empty passwords need no
+ * allocation.
+ */
+static const char empty_passwd[] = "";
+
+/*
+ * Initialize credentials that were not allocated from credentials_cache or
+ * user_cache (whose constructors already do this).
+ */
+void init_credentials(PgCredentials *credentials)
+{
+	memset(credentials, 0, sizeof(*credentials));
+	credentials->passwd = empty_passwd;
+}
+
+/* Free the stored password, leaving the credentials with an empty one */
+void release_credentials_passwd(PgCredentials *credentials)
+{
+	if (credentials->passwd && credentials->passwd != empty_passwd)
+		free((char *)credentials->passwd);
+	credentials->passwd = empty_passwd;
+}
+
+/*
+ * Store a copy of passwd in credentials, truncated to MAX_PASSWORD - 1 bytes.
+ *
+ * Start small and let it grow: most stored passwords (md5 hashes, SCRAM
+ * secrets) are tiny, so size the buffer to the password instead of keeping a
+ * MAX_PASSWORD-sized buffer in every PgCredentials. The new buffer is filled
+ * before the old one is freed, so passwd may point into the current value.
+ * On failure the previous password is left untouched.
+ */
+bool set_credentials_passwd(PgCredentials *credentials, const char *passwd)
+{
+	size_t len;
+	char *buf;
+
+	passwd = passwd ? passwd : "";
+	len = strnlen(passwd, MAX_PASSWORD - 1);
+	if (len == 0) {
+		release_credentials_passwd(credentials);
+		return true;
+	}
+	buf = malloc(len + 1);
+	if (!buf)
+		return false;
+	memcpy(buf, passwd, len);
+	buf[len] = '\0';
+	release_credentials_passwd(credentials);
+	credentials->passwd = buf;
+	return true;
+}
+
+/* Free credentials allocated from credentials_cache */
+void free_credentials(PgCredentials *credentials)
+{
+	if (!credentials)
+		return;
+	release_credentials_passwd(credentials);
+	slab_free(credentials_cache, credentials);
+}
+
 PgGlobalUser *update_global_user_passwd(PgGlobalUser *user, const char *passwd)
 {
 	Assert(user);
-	passwd = passwd ? passwd : "";
-	safe_strcpy(user->credentials.passwd, passwd, sizeof(user->credentials.passwd));
-	user->credentials.dynamic_passwd = strlen(passwd) == 0;
+	if (!set_credentials_passwd(&user->credentials, passwd))
+		return NULL;
+	user->credentials.dynamic_passwd = user->credentials.passwd[0] == '\0';
 	return user;
 }
 
@@ -518,6 +600,11 @@ static PgGlobalUser *add_new_global_user(const char *name, const char *passwd)
 
 	if (!user)
 		return NULL;
+
+	if (!update_global_user_passwd(user, passwd)) {
+		slab_free(user_cache, user);
+		return NULL;
+	}
 
 	user->credentials.global_user = user;
 
@@ -531,7 +618,7 @@ static PgGlobalUser *add_new_global_user(const char *name, const char *passwd)
 	user->pool_size = -1;
 	user->res_pool_size = -1;
 
-	return update_global_user_passwd(user, passwd);
+	return user;
 }
 
 /*
@@ -558,15 +645,16 @@ PgCredentials *add_dynamic_credentials(PgDatabase *db, const char *name, const c
 		safe_strcpy(credentials->name, name, sizeof(credentials->name));
 
 		credentials->global_user = find_or_add_new_global_user(name, NULL);
-		if (!credentials->global_user) {
-			slab_free(credentials_cache, credentials);
+		if (!credentials->global_user || !set_credentials_passwd(credentials, passwd)) {
+			free_credentials(credentials);
 			return NULL;
 		}
 
 		aatree_insert(&db->user_tree, (uintptr_t)credentials->name, &credentials->tree_node);
+	} else if (!set_credentials_passwd(credentials, passwd)) {
+		return NULL;
 	}
 
-	safe_strcpy(credentials->passwd, passwd, sizeof(credentials->passwd));
 	credentials->dynamic_passwd = true;
 
 	return credentials;
@@ -589,8 +677,8 @@ PgCredentials *add_pam_credentials(const char *name)
 		safe_strcpy(credentials->name, name, sizeof(credentials->name));
 
 		credentials->global_user = find_or_add_new_global_user(name, NULL);
-		if (!credentials->global_user) {
-			slab_free(credentials_cache, credentials);
+		if (!credentials->global_user || !set_credentials_passwd(credentials, "")) {
+			free_credentials(credentials);
 			return NULL;
 		}
 
@@ -609,13 +697,14 @@ PgCredentials *force_user_credentials(PgDatabase *db, const char *name, const ch
 			return NULL;
 
 		credentials->global_user = find_or_add_new_global_user(name, NULL);
-		if (!credentials->global_user) {
-			slab_free(credentials_cache, credentials);
+		if (!credentials->global_user || !set_credentials_passwd(credentials, passwd)) {
+			free_credentials(credentials);
 			return NULL;
 		}
+	} else if (!set_credentials_passwd(credentials, passwd)) {
+		return NULL;
 	}
 	safe_strcpy(credentials->name, name, sizeof(credentials->name));
-	safe_strcpy(credentials->passwd, passwd, sizeof(credentials->passwd));
 	db->forced_user_credentials = credentials;
 	return credentials;
 }
@@ -1611,6 +1700,7 @@ void disconnect_client_sqlstate(PgSocket *client, bool notify, const char *sqlst
 	free_header(&client->packet_cb_state.pkt);
 	free_scram_state(&client->scram_state);
 	if (client->login_user_credentials && client->login_user_credentials->mock_auth) {
+		release_credentials_passwd(client->login_user_credentials);
 		free(client->login_user_credentials);
 		client->login_user_credentials = NULL;
 	}
@@ -2551,6 +2641,12 @@ void objects_cleanup(void)
 
 	/* Cleanup cached scram keys stored with PgCredentials */
 	clear_user_tree_cached_scram_keys(&user_tree);
+
+	statlist_for_each_safe(item, &user_list, tmp) {
+		PgGlobalUser *user = container_of(item, PgGlobalUser, head);
+		release_credentials_passwd(&user->credentials);
+	}
+	aatree_walk(&pam_user_tree, AA_WALK_IN_ORDER, release_tree_credentials_passwd, NULL);
 
 	memset(&login_client_list, 0, sizeof login_client_list);
 	memset(&user_list, 0, sizeof user_list);

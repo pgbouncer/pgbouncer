@@ -653,7 +653,10 @@ static void unquote_add_authfile_user(const char *username, const char *password
 		return;
 	}
 	if (strcmp(user->credentials.passwd, real_passwd) != 0) {
-		user = update_global_user_passwd(user, real_passwd);
+		if (!update_global_user_passwd(user, real_passwd)) {
+			log_warning("cannot update password for user %s, no memory", real_user);
+			return;
+		}
 	}
 
 	user->credentials.dynamic_passwd = false;
@@ -709,7 +712,7 @@ static void disable_users(void)
 
 	statlist_for_each(item, &user_list) {
 		PgGlobalUser *user = container_of(item, PgGlobalUser, head);
-		user->credentials.passwd[0] = 0;
+		release_credentials_passwd(&user->credentials);
 	}
 }
 

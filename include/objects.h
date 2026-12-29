@@ -72,6 +72,10 @@ bool pop_outstanding_request(PgSocket *client, const char types[], bool *skip);
 bool clear_outstanding_requests_until(PgSocket *server, const char types[]) _MUSTCHECK;
 bool queue_fake_response(PgSocket *client, char request_type) _MUSTCHECK;
 
+void init_credentials(PgCredentials *credentials);
+void release_credentials_passwd(PgCredentials *credentials);
+bool set_credentials_passwd(PgCredentials *credentials, const char *passwd) _MUSTCHECK;
+void free_credentials(PgCredentials *credentials);
 PgGlobalUser * update_global_user_passwd(PgGlobalUser *user, const char *passwd) _MUSTCHECK;
 PgGlobalUser * find_or_add_new_global_user(const char *name, const char *passwd) _MUSTCHECK;
 PgCredentials * find_or_add_new_global_credentials(const char *name, const char *passwd) _MUSTCHECK;

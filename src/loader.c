@@ -637,8 +637,9 @@ static void copy_quoted(char *dst, const char *src, int len)
 
 /* This function is only called when parsing the auth file, so
    all users added by this function do not have a dynamic password,
-   by definition. If the password is empty, so be it. */
-static void unquote_add_authfile_user(const char *username, const char *password)
+   by definition. If the password is empty, so be it.
+   Returns false if the user could not be stored (out of memory). */
+static bool unquote_add_authfile_user(const char *username, const char *password)
 {
 	char real_user[MAX_USERNAME];
 	char real_passwd[MAX_PASSWORD];
@@ -650,10 +651,13 @@ static void unquote_add_authfile_user(const char *username, const char *password
 	user = find_or_add_new_global_user(real_user, real_passwd);
 	if (!user) {
 		log_warning("cannot create user, no memory");
-		return;
+		return false;
 	}
 	if (strcmp(user->credentials.passwd, real_passwd) != 0) {
-		user = update_global_user_passwd(user, real_passwd);
+		if (!update_global_user_passwd(user, real_passwd)) {
+			log_warning("cannot update password for user %s, no memory", real_user);
+			return false;
+		}
 	}
 
 	user->credentials.dynamic_passwd = false;
@@ -664,34 +668,37 @@ static void unquote_add_authfile_user(const char *username, const char *password
 		user->credentials.scram_SaltKey = NULL;
 		user->credentials.scram_verifier_cached = false;
 	}
+	return true;
 }
+
+/* stat data of the auth_file as of its last load, see auth_loaded() */
+static bool auth_cache_set = false;
+static struct stat auth_cache;
 
 static bool auth_loaded(const char *fn)
 {
-	static bool cache_set = false;
-	static struct stat cache;
 	struct stat cur;
 
 	/* no file specified */
 	if (fn == NULL) {
-		memset(&cache, 0, sizeof(cache));
-		cache_set = true;
+		memset(&auth_cache, 0, sizeof(auth_cache));
+		auth_cache_set = true;
 		return false;
 	}
 
 	if (stat(fn, &cur) < 0)
 		memset(&cur, 0, sizeof(cur));
 
-	if (cache_set && cache.st_dev == cur.st_dev
-	    && cache.st_ino == cur.st_ino
-	    && cache.st_mode == cur.st_mode
-	    && cache.st_uid == cur.st_uid
-	    && cache.st_gid == cur.st_gid
-	    && cache.st_mtime == cur.st_mtime
-	    && cache.st_size == cur.st_size)
+	if (auth_cache_set && auth_cache.st_dev == cur.st_dev
+	    && auth_cache.st_ino == cur.st_ino
+	    && auth_cache.st_mode == cur.st_mode
+	    && auth_cache.st_uid == cur.st_uid
+	    && auth_cache.st_gid == cur.st_gid
+	    && auth_cache.st_mtime == cur.st_mtime
+	    && auth_cache.st_size == cur.st_size)
 		return true;
-	cache = cur;
-	cache_set = true;
+	auth_cache = cur;
+	auth_cache_set = true;
 	return false;
 }
 
@@ -709,7 +716,7 @@ static void disable_users(void)
 
 	statlist_for_each(item, &user_list) {
 		PgGlobalUser *user = container_of(item, PgGlobalUser, head);
-		user->credentials.passwd[0] = 0;
+		release_credentials_passwd(&user->credentials);
 	}
 }
 
@@ -717,6 +724,7 @@ static void disable_users(void)
 bool load_auth_file(const char *fn)
 {
 	char *user, *password, *buf, *p;
+	bool all_users_loaded = true;
 
 	/* No file to load? */
 	if (fn == NULL)
@@ -780,12 +788,24 @@ bool load_auth_file(const char *fn)
 		*p++ = 0;	/* tag password end */
 
 		/* send them away */
-		unquote_add_authfile_user(user, password);
+		if (!unquote_add_authfile_user(user, password))
+			all_users_loaded = false;
 
 		/* skip rest of the line */
 		while (*p && *p != '\n') p++;
 	}
 	free(buf);
+
+	/*
+	 * disable_users() already cleared every password, so a user that
+	 * failed to load is left with an empty one. Forget the file's stat
+	 * data so the next RELOAD reads it again instead of skipping it as
+	 * unchanged.
+	 */
+	if (!all_users_loaded) {
+		log_warning("auth_file %s not fully loaded, will retry on next reload", fn);
+		auth_cache_set = false;
+	}
 
 	return true;
 }

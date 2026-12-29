@@ -517,7 +517,11 @@ struct PgPool {
 struct PgCredentials {
 	struct AANode tree_node;	/* used to attach user to tree */
 	char name[MAX_USERNAME];
-	char passwd[MAX_PASSWORD];
+	/*
+	 * Heap-allocated and sized to the stored password, so that each auth_query user does not incur a MAX_PASSWORD-sized buffer memory overhead.
+	 * ONLY MODIFY VIA set_credentials_passwd() or release_credentials_passwd().
+	 */
+	const char *passwd;
 	bool mock_auth;			/* not a real user, only for mock auth */
 	bool dynamic_passwd;		/* does the password need to be refreshed every use */
 

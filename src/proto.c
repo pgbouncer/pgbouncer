@@ -508,7 +508,8 @@ static bool login_clear_psw(PgSocket *server)
 
 static bool login_md5_psw(PgSocket *server, const uint8_t *salt)
 {
-	char txt[MD5_PASSWD_LEN + 1], *src;
+	char txt[MD5_PASSWD_LEN + 1];
+	const char *src;
 	PgCredentials *credentials = get_srv_psw(server);
 
 	slog_debug(server, "P: send md5 password");

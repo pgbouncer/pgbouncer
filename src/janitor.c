@@ -764,7 +764,8 @@ static void do_full_maint(evutil_socket_t sock, short flags, void *arg)
 	statlist_for_each_safe(item, &database_list, tmp) {
 		db = container_of(item, PgDatabase, head);
 		if (db->db_auto && db->inactive_time == 0) {
-			if (db->active_stamp == seq)
+			/* keep paused ones visible until RESUME */
+			if (db->active_stamp == seq || db->db_paused)
 				continue;
 			db->inactive_time = get_cached_time();
 			statlist_remove(&database_list, &db->head);

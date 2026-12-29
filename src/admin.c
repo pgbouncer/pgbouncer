@@ -1218,6 +1218,8 @@ static bool admin_cmd_kill(PgSocket *admin, const char *arg)
 			if (pool->db->admin)
 				continue;
 
+			/* this also moves an idle auto-database back to database_list */
+			find_database(pool->db->name);
 			pool->db->db_paused = true;
 			kill_pool(pool);
 		}

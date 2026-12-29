@@ -541,17 +541,22 @@ void init_credentials(PgCredentials *credentials)
 /* Free the stored password, leaving the credentials with an empty one */
 void release_credentials_passwd(PgCredentials *credentials)
 {
-	if (credentials->passwd && credentials->passwd != empty_passwd)
-		free((char *)credentials->passwd);
+	if (credentials->passwd && credentials->passwd != empty_passwd) {
+		char *buf = (char *)credentials->passwd;
+
+		/* don't leave the secret behind in freed heap memory */
+		explicit_bzero(buf, strlen(buf));
+		free(buf);
+	}
 	credentials->passwd = empty_passwd;
 }
 
 /*
  * Store a copy of passwd in credentials, truncated to MAX_PASSWORD - 1 bytes.
  *
- * Start small and let it grow: most stored passwords (md5 hashes, SCRAM
- * secrets) are tiny, so size the buffer to the password instead of keeping a
- * MAX_PASSWORD-sized buffer in every PgCredentials. The new buffer is filled
+ * Most stored passwords (md5 hashes, SCRAM secrets) are tiny, so allocate
+ * exactly what the password needs instead of keeping a MAX_PASSWORD-sized
+ * buffer in every PgCredentials. The new buffer is filled
  * before the old one is freed, so passwd may point into the current value.
  * On failure the previous password is left untouched.
  */
@@ -677,7 +682,7 @@ PgCredentials *add_pam_credentials(const char *name)
 		safe_strcpy(credentials->name, name, sizeof(credentials->name));
 
 		credentials->global_user = find_or_add_new_global_user(name, NULL);
-		if (!credentials->global_user || !set_credentials_passwd(credentials, "")) {
+		if (!credentials->global_user) {
 			free_credentials(credentials);
 			return NULL;
 		}

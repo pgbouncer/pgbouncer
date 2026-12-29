@@ -518,7 +518,7 @@ struct PgCredentials {
 	struct AANode tree_node;	/* used to attach user to tree */
 	char name[MAX_USERNAME];
 	/*
-	 * Heap-allocated and sized to the stored password, so that each auth_query user does not incure a MAX_PASSWORD-sized buffer memory overhead.
+	 * Heap-allocated and sized to the stored password, so that each auth_query user does not incur a MAX_PASSWORD-sized buffer memory overhead.
 	 * ONLY MODIFY VIA set_credentials_passwd() or release_credentials_passwd().
 	 */
 	const char *passwd;

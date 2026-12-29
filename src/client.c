@@ -689,6 +689,7 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 	uint32_t length;
 	const char *username, *password;
 	PgCredentials credentials;
+	PgCredentials *new_credentials;
 	char passwd[MAX_PASSWORD];
 	PgSocket *server = client->link;
 
@@ -757,12 +758,18 @@ bool handle_auth_query_response(PgSocket *client, PktHdr *pkt)
 		passwd[length] = '\0';
 
 		slog_debug(client, "successfully parsed auth_query response for user %s", credentials.name);
-		client->login_user_credentials = add_dynamic_credentials(client->db, credentials.name, passwd);
-		if (!check_user_connection_count(client)) {
+		new_credentials = add_dynamic_credentials(client->db, credentials.name, passwd);
+		/*
+		 * Keep the old login_user_credentials on failure: set_pool() may
+		 * already have counted this connection against its global user,
+		 * and disconnect needs it to undo that.
+		 */
+		if (!new_credentials) {
+			disconnect_server(server, false, "unable to allocate new user for auth");
 			return false;
 		}
-		if (!client->login_user_credentials) {
-			disconnect_server(server, false, "unable to allocate new user for auth");
+		client->login_user_credentials = new_credentials;
+		if (!check_user_connection_count(client)) {
 			return false;
 		}
 		break;

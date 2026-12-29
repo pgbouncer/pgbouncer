@@ -118,6 +118,20 @@ def test_show(bouncer):
         bouncer.admin(f"SHOW {item}")
 
 
+def test_credentials_slab_size(bouncer):
+    """
+    PgCredentials must not embed a MAX_PASSWORD-sized buffer: with auth_query
+    every distinct user allocates one object from each of these caches, so a
+    ~64 KiB inline buffer made memory grow by ~129 KiB per user.
+    """
+    rows = {r["name"]: r for r in bouncer.admin("SHOW MEM", row_factory=dict_row)}
+    if not rows:
+        # threaded builds (_REENTRANT) don't keep the slab list
+        pytest.skip("SHOW MEM reports no slabs in this build")
+    assert rows["user_cache"]["size"] < 1024
+    assert rows["credentials_cache"]["size"] < 1024
+
+
 def test_jdbc_extra_float_digits(bouncer):
     bouncer.admin("SET extra_float_digits = 2")
 

@@ -334,15 +334,14 @@ static void pool_client_maint(PgPool *pool)
 	/* force timeouts for waiting queries */
 	if (cf_query_timeout > 0 || cf_query_wait_timeout > 0 || any_user_level_client_timeout_set || any_database_level_client_timeout_set) {
 		PgDatabase *db;
+		usec_t start;
+
 		statlist_for_each_safe(item, &pool->waiting_client_list, tmp) {
 			client = container_of(item, PgSocket, head);
 			Assert(client->state == CL_WAITING || client->state == CL_WAITING_LOGIN);
-			if (client->query_start == 0) {
-				age = now - client->request_time;
-				/* log_warning("query_start==0"); */
-			} else {
-				age = now - client->query_start;
-			}
+			start = client->query_start ? client->query_start : client->request_time;
+			/* The clock may have moved backwards. */
+			age = now > start ? now - start : 0;
 
 			db = client->db;
 

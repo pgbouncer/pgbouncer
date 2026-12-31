@@ -379,8 +379,43 @@ bool parse_database(void *base, const char *name, const char *connstr)
 		}
 	}
 
+	/* Build in canonical order so reordered settings compare equal. */
+	msg = pktbuf_dynamic(128);
+	if (!msg)
+		die("out of memory");
+
+	pktbuf_put_string(msg, "database");
+	dbname_ofs = msg->write_pos;
+	pktbuf_put_string(msg, dbname);
+
+	if (client_encoding) {
+		pktbuf_put_string(msg, "client_encoding");
+		pktbuf_put_string(msg, client_encoding);
+	}
+
+	if (datestyle) {
+		pktbuf_put_string(msg, "datestyle");
+		pktbuf_put_string(msg, datestyle);
+	}
+
+	if (timezone) {
+		pktbuf_put_string(msg, "timezone");
+		pktbuf_put_string(msg, timezone);
+	}
+
+	if (appname) {
+		pktbuf_put_string(msg, "application_name");
+		pktbuf_put_string(msg, appname);
+	}
+
+	if (msg->failed) {
+		pktbuf_free(msg);
+		goto fail;
+	}
+
 	db = add_database(name);
 	if (!db) {
+		pktbuf_free(msg);
 		log_error("cannot create database, no memory?");
 		goto fail;
 	}
@@ -394,7 +429,8 @@ bool parse_database(void *base, const char *name, const char *connstr)
 	/* if updating old db, check if anything changed */
 	if (db->dbname) {
 		bool changed = false;
-		if (strcmp(db->dbname, dbname) != 0) {
+		if (msg->write_pos != db->startup_params->write_pos ||
+		    memcmp(msg->buf, db->startup_params->buf, msg->write_pos) != 0) {
 			changed = true;
 		} else if (!strcmpeq(host, db->host)) {
 			changed = true;
@@ -418,6 +454,11 @@ bool parse_database(void *base, const char *name, const char *connstr)
 		if (changed)
 			tag_database_dirty(db);
 	}
+
+	/* dbname points into the stored startup packet. */
+	pktbuf_free(db->startup_params);
+	db->startup_params = msg;
+	db->dbname = (char *)msg->buf + dbname_ofs;
 
 	free(db->host);
 	db->host = host;
@@ -445,40 +486,6 @@ bool parse_database(void *base, const char *name, const char *connstr)
 	if (!set_param_value(&db->auth_query, auth_query))
 		goto fail;
 
-	if (db->startup_params) {
-		msg = db->startup_params;
-		pktbuf_reset(msg);
-	} else {
-		msg = pktbuf_dynamic(128);
-		if (!msg)
-			die("out of memory");
-		db->startup_params = msg;
-	}
-
-	pktbuf_put_string(msg, "database");
-	dbname_ofs = msg->write_pos;
-	pktbuf_put_string(msg, dbname);
-
-	if (client_encoding) {
-		pktbuf_put_string(msg, "client_encoding");
-		pktbuf_put_string(msg, client_encoding);
-	}
-
-	if (datestyle) {
-		pktbuf_put_string(msg, "datestyle");
-		pktbuf_put_string(msg, datestyle);
-	}
-
-	if (timezone) {
-		pktbuf_put_string(msg, "timezone");
-		pktbuf_put_string(msg, timezone);
-	}
-
-	if (appname) {
-		pktbuf_put_string(msg, "application_name");
-		pktbuf_put_string(msg, appname);
-	}
-
 	if (auth_username != NULL) {
 		db->auth_user_credentials = find_or_add_new_global_credentials(auth_username, "");
 		if (!db->auth_user_credentials)
@@ -495,9 +502,6 @@ bool parse_database(void *base, const char *name, const char *connstr)
 		log_warning("losing forced user not supported,"
 			    " keeping old setting");
 	}
-
-	/* remember dbname */
-	db->dbname = (char *)msg->buf + dbname_ofs;
 
 	free(tmp_connstr);
 	return true;

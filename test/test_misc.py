@@ -545,6 +545,37 @@ def test_track_extra_parameters(bouncer):
             )
 
 
+def test_reload_startup_defaults(bouncer):
+    original = bouncer.ini_path.read_text()
+
+    def backend():
+        query = "SELECT pg_backend_pid(), current_setting('TimeZone')"
+        return bouncer.sql(query, dbname="p3")[0]
+
+    def reload_with(settings):
+        config = re.sub(
+            r"^p3 = .*", lambda m: m[0] + settings, original, flags=re.MULTILINE
+        )
+        bouncer.ini_path.write_text(config)
+        bouncer.admin("reload")
+        bouncer.admin("wait_close p3")
+        return backend()
+
+    initial_pid, default_zone = backend()
+    pid, zone = reload_with(" timezone=Europe/Berlin")
+    assert pid != initial_pid
+    assert zone == "Europe/Berlin"
+    assert reload_with(" timezone=Europe/Berlin") == (pid, zone)
+
+    new_pid, zone = reload_with(" timezone=Europe/Rome")
+    assert new_pid != pid
+    assert zone == "Europe/Rome"
+
+    final_pid, zone = reload_with("")
+    assert final_pid != new_pid
+    assert zone == default_zone
+
+
 async def test_wait_close(bouncer):
     with bouncer.cur(dbname="p3") as cur:
         cur.execute("select 1")
